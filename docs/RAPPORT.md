@@ -43,7 +43,7 @@ FSBridge est un espace de travail Rust de 20 crates (≈ 25 000 lignes de code, 
 | exFAT | images écrites par le pilote noyau Linux | 179 entrées, **0 écart** à 10 ms ; copie exFAT → hôte identique |
 | NTFS | images ntfs-3g ; manifeste de référence produit **par ntfs-3g** | 194 entrées, **0 écart** : liens Interix, FIFO, liens physiques, ADS ↔ xattrs `user.*`, creux, noms hostiles, dates à 100 ns |
 | NTFS (LZNT1, creux, casse) | images ntfs-3g avec répertoire compressé ; `ntfsinfo` ; lowntfs-3g | contenu = vue disque de ntfs-3g (45/45 fichiers), plages = `ntfsinfo`, 232 recherches insensibles à la casse identiques |
-| APFS | image **écrite par macOS** (dfvfs, sha256 épinglé) et images synthétiques ; oracle libfsapfs | 10 entrées / 123 champs, **0 écart** ; synthétiques 2 × 20 entrées / 253 champs, 0 écart ; volume chiffré refusé |
+| APFS | image **écrite par macOS** (dfvfs, sha256 épinglé) et images synthétiques ; oracle libfsapfs | 10 entrées / 123 champs, **0 écart** ; synthétiques 2 × 20 entrées / 253 champs, 0 écart ; volume chiffré refusé ; **volume réel macOS (SSD) : 554 802 entrées, 99,6 GiB hachés, 0 écart**, dont 4 261 fichiers decmpfs |
 | HFS+/HFSX | hybride xorriso, mkfs.hfsplus, images dfvfs (dont APM) ; hfsfuse et Sleuth Kit | 6 303 entrées, **0 écart** |
 | Btrfs | 11 variantes `mkfs.btrfs --rootdir` (xxhash/sha256/blake2, nœuds 4k/64k, zlib/lzo/zstd, DUP, mixte, sous-volumes) ; `btrfs restore` | 194 entrées × 11, **0 écart** ; `btrfs check` propre |
 | XFS | 8 variantes `mkfs.xfs -p` (v4/v5, blocs 512 o–64 KiB) ; `xfs_db rdump`, `getfattr` | 3 566 entrées × 8, **0 écart** ; 309 xattrs |
@@ -78,12 +78,11 @@ représentent chacun des centaines de cas.
 
 ## 3. Ce qui ne fonctionne pas ou partiellement
 
-- **APFS** (P1) : lecture des volumes non chiffrés ; decmpfs décodé mais
-  validé seulement sur images synthétiques ; chiffrement, volumes scellés et instantanés refusés ou ignorés. **Le seul oracle écrit
-  par macOS est petit (10 entrées)** : arbres multi-niveaux, liens physiques,
-  creux ne sont validés que sur des images synthétiques contrôlées par
-  libfsapfs. Une image plus riche (module `linux-apfs-rw` dans une VM
-  jetable) a été écartée : elle demande ton accord ; un Mac suffit sinon.
+- **APFS** (P1) : lecture des volumes non chiffrés ; decmpfs validé sur
+  images synthétiques et sur 4 261 fichiers compressés d'un vrai volume macOS ; chiffrement, volumes scellés et instantanés refusés ou ignorés. Un vrai volume macOS
+  (554 802 entrées) concorde à 100 % avec libfsapfs ; les liens physiques et
+  les creux restent validés seulement sur des images synthétiques (le volume
+  réel n'en contient pas).
 - **HFS+** : decmpfs décodé (images synthétiques seulement ; types 5, 13/14
   refusés) ; liens physiques de répertoires (Time Machine)
   dupliqués à la copie ; pas d'image macOS au-delà de dfvfs.
@@ -207,9 +206,8 @@ images de test APFS téléchargées dans `fixtures/generated/` (ignoré par git)
 
 ## 8. Travail restant (par priorité)
 
-1. Laboratoire macOS : images APFS/HFS+ peuplées écrites par macOS
-   (multi-niveaux, liens physiques, creux, compression), pour valider decmpfs
-   sur de vrais fichiers compressés.
+1. Laboratoire macOS : images APFS (liens physiques, creux) et HFS+
+   écrites par macOS ; decmpfs APFS est déjà validé sur un vrai volume.
 2. Essais manuels sur un vrai Windows et un vrai Mac (copie depuis de vraies
    clés/disques en lecture seule) ; `scan` macOS/Windows.
 3. Recherche indexée dans le lecteur hôte ; essai de coupure de courant

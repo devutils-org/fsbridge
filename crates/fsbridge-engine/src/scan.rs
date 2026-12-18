@@ -57,16 +57,11 @@ pub fn scan() -> Result<Vec<HostDevice>, String> {
         } else if name.starts_with("mmcblk") {
             Some("mmc/sd".to_string())
         } else {
-            std::fs::read_link(base.join("device"))
+            // The `device` link is relative (`../../../4:0:0:0`): the bus
+            // shows only in the fully resolved sysfs path.
+            std::fs::canonicalize(&base)
                 .ok()
-                .map(|p| p.to_string_lossy().into_owned())
-                .map(|p| {
-                    if p.contains("usb") {
-                        "usb".to_string()
-                    } else {
-                        "ata/scsi".to_string()
-                    }
-                })
+                .map(|p| sysfs_transport(&p.to_string_lossy()).to_string())
         };
         out.push(HostDevice {
             path: format!("/dev/{name}"),
@@ -83,6 +78,27 @@ pub fn scan() -> Result<Vec<HostDevice>, String> {
         });
     }
     Ok(out)
+}
+
+/// Bus of a SCSI-like block device from its resolved sysfs path.
+#[cfg(any(target_os = "linux", test))]
+fn sysfs_transport(resolved: &str) -> &'static str {
+    if resolved.split('/').any(|c| c.starts_with("usb")) {
+        "usb"
+    } else {
+        "ata/scsi"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn usb_bus_from_resolved_sysfs_path() {
+        let usb = "/sys/devices/pci0000:00/0000:00:01.2/0000:2a:00.3/usb3/3-2/3-2:1.0/host4/target4:0:0/4:0:0:0/block/sda";
+        assert_eq!(super::sysfs_transport(usb), "usb");
+        let sata = "/sys/devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/block/sdb";
+        assert_eq!(super::sysfs_transport(sata), "ata/scsi");
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

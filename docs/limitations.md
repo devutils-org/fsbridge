@@ -98,18 +98,17 @@ constatée en pratique est un bug.
   refusés ; fichiers « dataless » (iCloud) refusés ; decmpfs décodé (voir
   HFS+ ci-dessous) ;
   instantanés ignorés ; recherche par nom exacte (pas de repli casse /
-  normalisation) ; plafonds : 64 MiB de valeurs xattr par inode. **Seul
-  oracle écrit par macOS : 10 entrées** ; arbres multi-niveaux, liens
-  physiques, creux et noms non hachés validés seulement sur images
-  synthétiques contrôlées par libfsapfs.
+  normalisation) ; plafonds : 64 MiB de valeurs xattr par inode. Validé sur un vrai
+  volume macOS (554 802 entrées, 0 écart avec libfsapfs) ; liens physiques,
+  creux et noms non hachés validés seulement sur images synthétiques.
 - **decmpfs (APFS et HFS+)** : types 1, 3/4 (zlib), 7/8 (LZVN), 9/10 (blocs
   stockés), 11/12 (LZFSE) décodés par des décodeurs maison sans `unsafe` ;
   types 5 (creux), 13/14 (LZBITMAP) et inconnus refusés ; un fichier compressé
   qui a aussi des données dans sa branche de données est refusé ; liens
   symboliques HFS+ compressés refusés. Le marqueur « bloc stocké » de LZFSE
   est incertain (0xFF pour libfsapfs/libfshfs, 0x06 pour hfsfuse) : les deux
-  sont acceptés. **Validé seulement sur des images synthétiques** : aucune
-  image publique écrite par macOS ne contient de fichier compressé. Un fichier
+  sont acceptés. APFS : validé sur 4 261 fichiers compressés d'un vrai volume
+  macOS. **HFS+ : validé seulement sur des images synthétiques.** Un fichier
   ouvert garde au plus 64 KiB de données décodées en cache ; un fichier en
   ligne de plus de 64 KiB est redécodé à chaque lecture.
 - **HFS+/HFSX** : journal jamais rejoué ; HFS standard

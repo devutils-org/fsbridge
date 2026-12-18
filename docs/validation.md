@@ -97,6 +97,14 @@ bon octet avec hachages corrects.
   écart ; images synthétiques (arbres multi-niveaux, noms hachés et non
   hachés, lien physique) : 2 × 20 entrées, 253 champs, 0 écart ; volume
   chiffré refusé.
+- APFS, **volume réel écrit par macOS** (SSD USB du propriétaire, lecture seule,
+  2026-12-18) contre libfsapfs 20261030 : 554 802 entrées (500 075 fichiers,
+  54 099 répertoires, 628 liens symboliques), 99,6 GiB hachés en SHA-256 des
+  deux côtés : mêmes chemins, types, tailles, dates et contenus, **0 écart**,
+  dont 4 261 fichiers compressés decmpfs. Seule différence : la taille des liens
+  symboliques (FSBridge donne la longueur de la cible, comme `lstat` sous
+  macOS ; libfsapfs donne 0). Aucun lien physique sur ce volume. Outil :
+  exemple `apfs-manifest` ; aucun contenu du disque n'est versionné.
 - HFS+ : 6 303 entrées comparées à des lecteurs indépendants, 0 écart
   (hybride xorriso : 3 145 entrées = hfsfuse ; images dfvfs et APM). Les
   écarts avec la **source** viennent de l'outil d'écriture (xorriso renomme
