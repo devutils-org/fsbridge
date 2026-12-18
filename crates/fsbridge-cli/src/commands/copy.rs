@@ -469,7 +469,7 @@ fn dry_run_missing(
         }
     }
     let writer = DryWriter {
-        caps: fsbridge_native::probe_capabilities(&anc),
+        caps: fsbridge_native::probe_capabilities_readonly(&anc), // dry-run writes nothing
         space: None,
     };
     let plan = build_plan(reader, src, &writer, dest_root, opts, &HashSet::new())?;

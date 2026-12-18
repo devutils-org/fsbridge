@@ -147,10 +147,29 @@ constatée en pratique est un bug.
   l'arborescence au-delà de 31 niveaux** : limite de l'outil, confirmée par
   `dump-tree`, pas du lecteur.
 - **XFS** : journal jamais rejoué (journal sale signalé par un
-  avertissement ; journal externe non vérifié) ; fichiers du périphérique
-  temps réel refusés ; fichiers au format LOCAL signalés corrompus. Les
-  oracles de journal sale, d'ACL et de liens symboliques sur deux blocs sont
-  des images éditées octet par octet (aucun montage XFS possible ici).
+  avertissement ; journal externe non vérifié) ; fichiers au format LOCAL
+  signalés corrompus. Les oracles de journal sale, d'ACL et de liens
+  symboliques sur deux blocs sont des images éditées octet par octet.
+- **XFS temps réel** : lu avec l'image du périphérique temps réel
+  (`--xfs-rtdev`, `XfsFs::open_with_rt`) — format classique (toute taille
+  d'extent temps réel, v4 et v5), groupes temps réel (`rtgroups`, xfsprogs
+  ≥ 6.13, numéros de blocs segmentés) et zoned (section temps réel externe
+  ou interne `rtstart`). Sans l'image, les fichiers temps réel sont refusés
+  explicitement ; métadonnées, listes et xattrs restent lisibles. Limites :
+  au format **classique**, le périphérique temps réel n'a pas de
+  super-bloc : **une mauvaise image de la bonne taille n'est pas
+  détectable** (avertissement à l'ouverture, données lues fausses) ; seul le
+  format à groupes temps réel est vérifié (magic, UUID, CRC). Les groupes
+  temps réel avec trous d'adresses (`zone_gaps`, vrais disques zonés dont la
+  capacité de zone est inférieure à la taille de zone) sont **refusés** :
+  impossibles à produire sur une image fichier, donc non validables ici. Ni
+  le bitmap/résumé temps réel, ni les btrees rmap/refcount temps réel ne
+  sont lus (inutiles à la lecture). Image temps réel tronquée : avertissement,
+  puis erreur d'E/S sur les fichiers au-delà de la fin. La chaîne de
+  validation utilise un noyau Linux invité (QEMU/KVM dans Docker) : seuls
+  les modes `chattr +r`, `rtinherit` et le défaut des volumes zoned ont été
+  produits ; le repli TCG (sans `/dev/kvm`) n'a pas été exécuté localement.
+  L'option CLI n'est pas inscrite dans le journal de transfert.
 - **Volumes chiffrés** (LUKS, BitLocker, FileVault) : détectés, non ouverts.
 
 ## Transfert
@@ -237,12 +256,15 @@ constatée en pratique est un bug.
     à la reprise (son nom contient l'identifiant unique du transfert) ;
   - `verify` signale (code 1, statut `not_attempted`) les entrées
     commencées mais jamais terminées au lieu de les ignorer.
-- **Lecture de la source hôte** (défaut antérieur, hors de ce chantier,
-  constaté par le test de reprise) : la sonde de capacités du lecteur hôte
-  crée puis supprime des fichiers `.fsbridge-probe-*` **dans la racine de la
-  source**, ce qui change sa date de modification (sur une source en lecture
-  seule, la sonde échoue et les capacités sont devinées, avec une note). Non
-  corrigé ici (`fsbridge-native`).
+- **Lecture de la source hôte** : corrigé. La sonde de capacités du lecteur
+  hôte créait puis supprimait des fichiers `.fsbridge-probe-*` dans la racine
+  de la source (et `copy --dry-run` dans le parent de la destination). Le
+  lecteur et le dry-run n'écrivent plus rien : la casse est déduite d'une
+  entrée existante (nom à casse inversée résolu vers le même inode), sinon
+  du type de système de fichiers, comme le support des liens et des xattrs
+  (déduit, pas essayé). Test : `crates/fsbridge-cli/tests/source_untouched.rs`.
+  `fsbridge capabilities <dest>` et `doctor` (répertoire courant) sondent
+  toujours par écriture : ils visent une destination.
 
 ## Plateformes
 

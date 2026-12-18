@@ -18,9 +18,96 @@ fn granularity(fs: &str) -> u64 {
     }
 }
 
+/// Filesystems that are case-insensitive by default.
+fn case_insensitive_by_type(fs: &str) -> bool {
+    matches!(
+        fs,
+        "vfat" | "msdos" | "exfat" | "ntfs" | "ntfs3" | "fuseblk" | "hfs" | "hfsplus" | "apfs"
+    ) || cfg!(windows)
+}
+
+/// Case sensitivity of `dir` without writing to it: an existing entry whose
+/// name changes under ASCII case swapping is looked up under the swapped
+/// name; when it resolves to the same file the directory is
+/// case-insensitive. Without such an entry, the filesystem type decides.
+fn case_insensitive_readonly(dir: &Path, fs: &str) -> (bool, &'static str) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten().take(256) {
+            let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let swapped: String = name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_lowercase() {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c.to_ascii_lowercase()
+                    }
+                })
+                .collect();
+            if swapped == name || dir.join(&swapped).symlink_metadata().is_err() {
+                if swapped != name {
+                    return (false, "checked on an existing entry");
+                }
+                continue;
+            }
+            // The swapped name exists: same file (insensitive) or a distinct
+            // sibling (sensitive).
+            let same = same_file(&dir.join(&name), &dir.join(&swapped));
+            return (same, "checked on an existing entry");
+        }
+    }
+    (
+        case_insensitive_by_type(fs),
+        "inferred from the filesystem type",
+    )
+}
+
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (a.symlink_metadata(), b.symlink_metadata()) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &Path, b: &Path) -> bool {
+    // Without inode numbers, a case-swapped name that resolves on Windows is
+    // the same entry (directories are case-insensitive by default there).
+    a.symlink_metadata().is_ok() && b.symlink_metadata().is_ok()
+}
+
+/// Capabilities of a **source** directory, determined without writing
+/// anything into it (the source is only ever read). Link and xattr support
+/// is inferred from the filesystem type, case sensitivity from existing
+/// entries when possible.
+pub fn probe_capabilities_readonly(dir: &Path) -> Capabilities {
+    let fs = detect_fs_type(dir).unwrap_or_else(|| "unknown".into());
+    let (ci, how) = case_insensitive_readonly(dir, &fs);
+    let fat_like = matches!(fs.as_str(), "vfat" | "msdos" | "exfat");
+    let mut c = capabilities_from(
+        &fs,
+        ci,
+        !fat_like,
+        !fat_like,
+        !fat_like && cfg!(unix),
+        vec![
+            format!("source filesystem type: {fs}"),
+            format!("case sensitivity {how}; nothing is written to the source"),
+        ],
+    );
+    c.backend = "native reader".into();
+    c
+}
+
 /// Probe what `dir` (an existing, writable directory) really supports.
 ///
-/// Creates and removes a few probe entries named `.fsbridge-probe-*`.
+/// Creates and removes a few probe entries named `.fsbridge-probe-*`: use it
+/// only on destinations, never on a source (see
+/// [`probe_capabilities_readonly`]).
 pub fn probe_capabilities(dir: &Path) -> Capabilities {
     let fs = detect_fs_type(dir).unwrap_or_else(|| "unknown".into());
     let tag = format!("{:x}", std::process::id());
@@ -41,6 +128,22 @@ pub fn probe_capabilities(dir: &Path) -> Capabilities {
         ok
     };
     let xattrs = created && platform::set_xattr(&base, "user.fsbridge.probe", b"1").is_ok();
+    let _ = std::fs::remove_file(&base);
+    if !created {
+        notes.push("probe file could not be created: capabilities are guesses".into());
+    }
+    capabilities_from(&fs, case_insensitive, symlinks, hard_links, xattrs, notes)
+}
+
+fn capabilities_from(
+    fs: &str,
+    case_insensitive: bool,
+    symlinks: bool,
+    hard_links: bool,
+    xattrs: bool,
+    mut notes: Vec<String>,
+) -> Capabilities {
+    let fs = fs.to_string();
     let posix_mode = cfg!(unix) && !matches!(fs.as_str(), "vfat" | "msdos" | "exfat");
     #[cfg(unix)]
     let ownership = {
@@ -53,10 +156,6 @@ pub fn probe_capabilities(dir: &Path) -> Capabilities {
     };
     #[cfg(not(unix))]
     let ownership = false;
-    let _ = std::fs::remove_file(&base);
-    if !created {
-        notes.push("probe file could not be created: capabilities are guesses".into());
-    }
 
     let mut names = if matches!(
         fs.as_str(),

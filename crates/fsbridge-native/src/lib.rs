@@ -16,7 +16,7 @@ mod probe;
 mod reader;
 mod writer;
 
-pub use probe::{detect_fs_type, probe_capabilities};
+pub use probe::{detect_fs_type, probe_capabilities, probe_capabilities_readonly};
 pub use reader::NativeReader;
 pub use writer::NativeWriter;
 

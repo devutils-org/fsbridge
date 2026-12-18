@@ -202,7 +202,8 @@ impl FilesystemReader for NativeReader {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let mut c = crate::probe::probe_capabilities(&self.root);
+        // Never write into a source: read-only probe.
+        let mut c = crate::probe::probe_capabilities_readonly(&self.root);
         c.backend = "native reader".into();
         c.write = Support::NotApplicable;
         c.names = if cfg!(windows) {
