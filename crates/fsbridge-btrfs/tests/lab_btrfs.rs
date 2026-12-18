@@ -10,7 +10,9 @@
 //! * `btrfs check --readonly` must be clean on every image.
 //!
 //! Run with `cargo test -p fsbridge-btrfs --test lab_btrfs -- --ignored --nocapture`.
-//! Set FSBRIDGE_BTRFS_NO_KERNEL=1 to skip the (privileged) kernel image,
+//! Set FSBRIDGE_BTRFS_NO_KERNEL=1 to skip the (privileged) kernel image
+//! (required when btrfs is not already registered in the host kernel: the
+//! script refuses to trigger a module auto-load),
 //! FSBRIDGE_BTRFS_REGEN_FIXTURE=1 to refresh tests/fixtures/.
 #![cfg(target_os = "linux")]
 

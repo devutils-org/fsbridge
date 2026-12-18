@@ -45,6 +45,8 @@ impl Key {
 pub struct Node {
     pub level: u8,
     pub nritems: usize,
+    pub generation: u64,
+    pub owner: u64,
     data: Vec<u8>,
 }
 
@@ -68,6 +70,8 @@ impl Node {
         let n = Node {
             level,
             nritems,
+            generation: u64_at(&data, 0x50)?,
+            owner: u64_at(&data, 0x58)?,
             data,
         };
         let mut prev: Option<Key> = None;
@@ -121,6 +125,11 @@ impl Node {
     pub fn child(&self, i: usize) -> Result<u64> {
         u64_at(&self.data, self.entry_off(i) + 17)
     }
+
+    /// Generation the parent recorded for child `i`.
+    pub fn child_generation(&self, i: usize) -> Result<u64> {
+        u64_at(&self.data, self.entry_off(i) + 25)
+    }
 }
 
 /// Small bounded FIFO cache.
@@ -155,11 +164,56 @@ impl<K: Hash + Eq + Clone, V: Clone> Lru<K, V> {
     }
 }
 
-/// Root of a tree: block address and level.
+/// Root of a tree: block address, level, the generation recorded for the
+/// root block (superblock or ROOT_ITEM) and the tree id owning it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TreeRoot {
     pub bytenr: u64,
     pub level: u8,
+    pub generation: u64,
+    pub owner: u64,
+}
+
+const TREE_RELOC_OBJECTID: u64 = u64::MAX - 7; // -8
+
+/// Subvolume tree id (kernel `is_fstree`).
+pub fn is_fstree(id: u64) -> bool {
+    use crate::items::{FIRST_FREE_OBJECTID, FS_TREE_OBJECTID};
+    id == FS_TREE_OBJECTID || (FIRST_FREE_OBJECTID..=i64::MAX as u64).contains(&id)
+}
+
+/// What a tree block must look like, from its parent (or root pointer).
+#[derive(Debug, Clone, Copy)]
+struct Expect {
+    generation: u64,
+    owner: u64,
+}
+
+impl Expect {
+    /// Kernel `verify_parent_transid` + `btrfs_check_eb_owner`: the block
+    /// must carry the generation its parent recorded (an older, internally
+    /// valid copy means a lost or misdirected write), and belong to the
+    /// tree (any subvolume tree for subvolumes: snapshots share blocks).
+    fn check(&self, logical: u64, n: &Node) -> Result<()> {
+        if n.generation != self.generation {
+            return Err(FsError::corrupt(format!(
+                "btrfs: tree block {logical} has generation {} (parent expects {})",
+                n.generation, self.generation
+            )));
+        }
+        let owner_ok = if is_fstree(self.owner) {
+            is_fstree(n.owner) || (n.level > 0 && n.owner == TREE_RELOC_OBJECTID)
+        } else {
+            n.owner == self.owner
+        };
+        if !owner_ok {
+            return Err(FsError::corrupt(format!(
+                "btrfs: tree block {logical} has owner {} (expected tree {})",
+                n.owner, self.owner
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Metadata access: chunk mapping + verified, cached tree blocks.
@@ -208,7 +262,7 @@ impl Meta {
         Ok(c.stripes.len())
     }
 
-    fn load_node(&self, logical: u64) -> Result<Node> {
+    fn load_node(&self, logical: u64, expect: Expect) -> Result<Node> {
         let ns = self.nodesize as usize;
         let mut last_err;
         let mut mirror = 0;
@@ -230,7 +284,10 @@ impl Meta {
                     continue;
                 }
             };
-            match self.check_block(logical, buf) {
+            match self
+                .check_block(logical, buf)
+                .and_then(|n| expect.check(logical, &n).map(|()| n))
+            {
                 Ok(n) => return Ok(n),
                 Err(e) => last_err = Some(e),
             }
@@ -262,16 +319,21 @@ impl Meta {
         Node::parse(buf)
     }
 
-    pub fn node(&self, logical: u64) -> Result<Arc<Node>> {
-        if let Some(n) = self
+    fn node(&self, logical: u64, expect: Expect) -> Result<Arc<Node>> {
+        let cached = self
             .cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&logical)
-        {
-            return Ok(n);
+            .get(&logical);
+        if let Some(n) = cached {
+            if expect.check(logical, &n).is_ok() {
+                return Ok(n);
+            }
+            // The cached copy does not match this parent: try every copy
+            // against it (not cached, the cached copy may suit others).
+            return self.load_node(logical, expect).map(Arc::new);
         }
-        let n = Arc::new(self.load_node(logical)?);
+        let n = Arc::new(self.load_node(logical, expect)?);
         self.cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -286,6 +348,10 @@ impl Meta {
         self.walk(
             root.bytenr,
             root.level,
+            Expect {
+                generation: root.generation,
+                owner: root.owner,
+            },
             true,
             lo,
             hi,
@@ -302,6 +368,7 @@ impl Meta {
         &self,
         logical: u64,
         level: u8,
+        expect: Expect,
         is_root: bool,
         lo: Key,
         hi: Key,
@@ -316,7 +383,7 @@ impl Meta {
             ));
         }
         *budget -= 1;
-        let n = self.node(logical)?;
+        let n = self.node(logical, expect)?;
         if n.level != level {
             return Err(FsError::corrupt(format!(
                 "btrfs: tree block {logical} has level {} (expected {level})",
@@ -368,6 +435,10 @@ impl Meta {
             self.walk(
                 n.child(i)?,
                 level - 1,
+                Expect {
+                    generation: n.child_generation(i)?,
+                    owner: expect.owner,
+                },
                 false,
                 lo,
                 hi,

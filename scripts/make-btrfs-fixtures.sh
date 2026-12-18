@@ -15,8 +15,12 @@
 # Images built with mkfs.btrfs --rootdir are never mounted. Only kernel.img
 # is loop-mounted, which is why the container runs --privileged: solely to
 # attach a loop device to that disposable image file inside the container
-# (the host's btrfs driver is used as-is; no module is loaded, no host
-# block device is touched, nothing is mounted in the host namespace).
+# (no host block device is touched, nothing is mounted in the host
+# namespace). That step uses the host kernel's btrfs driver, so it runs
+# only if btrfs is ALREADY registered in the host kernel (/proc/filesystems):
+# otherwise `mount -t btrfs` would make the kernel auto-load the module, and
+# this script refuses to cause that (use --no-kernel). A trap detaches the
+# loop device and unmounts the image if anything fails in between.
 #
 # usage: scripts/make-btrfs-fixtures.sh <dataset> <out-dir> <static-fsbridge-lab> [--no-kernel]
 set -euo pipefail
@@ -26,6 +30,12 @@ LAB=$(realpath "${3:?static fsbridge-lab binary}")
 KERNEL=1
 PRIV=(--privileged)
 if [ "${4:-}" = "--no-kernel" ]; then KERNEL=0; PRIV=(); fi
+if [ "$KERNEL" = 1 ] && ! grep -qw btrfs /proc/filesystems; then
+  echo "btrfs is not registered in the running kernel; mounting kernel.img would" >&2
+  echo "auto-load the btrfs module. Refusing: rerun with --no-kernel" >&2
+  echo "(FSBRIDGE_BTRFS_NO_KERNEL=1 for the lab test)." >&2
+  exit 2
+fi
 mkdir -p "$OUT"
 docker run --rm "${PRIV[@]}" \
   -e TZ=UTC -e HUID="$(id -u)" -e HGID="$(id -g)" -e KERNEL="$KERNEL" \
@@ -91,6 +101,14 @@ if [ "$KERNEL" = 1 ]; then
   # preallocated extents, sparse files, subvolume + snapshot.
   truncate -s 0 kernel.img; truncate -s 400M kernel.img
   mkfs.btrfs -f -q -L FSBK kernel.img
+  # Same check inside the container (same kernel): never trigger a module load.
+  grep -qw btrfs /proc/filesystems || { echo "btrfs not registered in the kernel; refusing to mount"; exit 2; }
+  LOOP=
+  cleanup() {
+    if mountpoint -q /mnt/k 2>/dev/null; then umount /mnt/k || umount -l /mnt/k || true; fi
+    if [ -n "$LOOP" ]; then losetup -d "$LOOP" 2>/dev/null || true; fi
+  }
+  trap cleanup EXIT INT TERM
   LOOP=$(losetup -f)
   [ -b "$LOOP" ] || mknod "$LOOP" b 7 "${LOOP#/dev/loop}"
   losetup "$LOOP" kernel.img
@@ -125,6 +143,8 @@ if [ "$KERNEL" = 1 ]; then
   /lab manifest /mnt/k > kernel.oracle.json
   umount /mnt/k
   losetup -d "$LOOP"
+  LOOP=
+  trap - EXIT INT TERM
   btrfs check --readonly kernel.img > kernel.check 2>&1 || { echo "btrfs check FAILED on kernel.img"; cat kernel.check; exit 1; }
 fi
 chown "$HUID:$HGID" /out/*

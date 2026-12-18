@@ -13,6 +13,8 @@ pub const EXTENT_CSUM: u8 = 128;
 pub const ROOT_ITEM: u8 = 132;
 
 pub const FS_TREE_OBJECTID: u64 = 5;
+pub const ROOT_TREE_OBJECTID: u64 = 1;
+pub const CHUNK_TREE_OBJECTID: u64 = 3;
 pub const CSUM_TREE_OBJECTID: u64 = 7;
 pub const FIRST_FREE_OBJECTID: u64 = 256;
 pub const LAST_FREE_OBJECTID: u64 = u64::MAX - 255; // -256
@@ -72,6 +74,8 @@ impl InodeItem {
 
 #[derive(Debug, Clone, Copy)]
 pub struct RootItem {
+    pub generation: u64,
+    pub refs: u32,
     pub root_dirid: u64,
     pub bytenr: u64,
     pub flags: u64,
@@ -86,6 +90,8 @@ impl RootItem {
             return Err(FsError::corrupt("btrfs: short root item"));
         }
         let r = Self {
+            generation: u64_at(b, 160)?,
+            refs: u32_at(b, 216)?,
             root_dirid: u64_at(b, 168)?,
             bytenr: u64_at(b, 176)?,
             flags: u64_at(b, 208)?,

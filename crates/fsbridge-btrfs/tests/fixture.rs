@@ -307,6 +307,275 @@ fn dup_metadata_copy_is_used_when_the_first_is_corrupt() {
     assert!(d.is_empty(), "{d:#?}");
 }
 
+/// Apply `f` to every leaf item (all copies of every tree block) and fix the
+/// block checksums. `f(objectid, type, payload)` returns whether it patched.
+fn patch_items(d: &mut SparseDevice, mut f: impl FnMut(u64, u8, &mut [u8]) -> bool) -> usize {
+    patch_blocks(d, |b| {
+        if b[0x64] != 0 {
+            return false;
+        }
+        let n = u32::from_le_bytes(b[0x60..0x64].try_into().unwrap()) as usize;
+        let mut any = false;
+        for i in 0..n {
+            let e = 101 + i * 25;
+            let oid = u64::from_le_bytes(b[e..e + 8].try_into().unwrap());
+            let ty = b[e + 8];
+            let o = 101 + u32::from_le_bytes(b[e + 17..e + 21].try_into().unwrap()) as usize;
+            let sz = u32::from_le_bytes(b[e + 21..e + 25].try_into().unwrap()) as usize;
+            any |= f(oid, ty, &mut b[o..o + sz]);
+        }
+        any
+    })
+}
+
+/// Apply `f` to every tree block (all copies) and fix the checksums of the
+/// blocks it changed. Returns the number of blocks patched.
+fn patch_blocks(d: &mut SparseDevice, mut f: impl FnMut(&mut Vec<u8>) -> bool) -> usize {
+    let mut patched = 0;
+    for off in tree_blocks(d) {
+        let mut b = get(d, off, NODESIZE);
+        if !f(&mut b) {
+            continue;
+        }
+        let c = CsumType::Crc32c.compute(&b[0x20..]);
+        b[..32].copy_from_slice(&c);
+        put(d, off, &b);
+        patched += 1;
+    }
+    patched
+}
+
+fn u64_at(b: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+}
+
+#[test]
+fn hostile_disk_bytenr_is_an_error_not_a_panic() {
+    for compressed in [false, true] {
+        let mut d = fixture();
+        let n = patch_items(&mut d, |_, ty, it| {
+            // Regular extent with real data, compressed or not.
+            if ty != 108 || it[20] != 1 || u64_at(it, 21) == 0 || (it[16] != 0) != compressed {
+                return false;
+            }
+            it[21..29].copy_from_slice(&(u64::MAX - 4095).to_le_bytes());
+            true
+        });
+        assert!(n > 0);
+        for verify in [true, false] {
+            let fs = open_dev(
+                d.clone(),
+                BtrfsOptions {
+                    verify_data_checksums: verify,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let (p, at) = if compressed {
+                ("/text/lorem.txt", 0)
+            } else {
+                ("/sparse/mid.bin", 524_288)
+            };
+            let f = node(&fs, p);
+            let mut buf = vec![0u8; 4096];
+            assert!(
+                matches!(fs.read_at(f, at, &mut buf), Err(FsError::Corrupt(_))),
+                "compressed={compressed} verify={verify}"
+            );
+        }
+    }
+}
+
+#[test]
+fn data_without_checksum_item_is_refused() {
+    let mut d = fixture();
+    // Hide every EXTENT_CSUM item (key type 128 -> 129).
+    let n = patch_blocks(&mut d, |b| {
+        if b[0x64] != 0 {
+            return false;
+        }
+        let n = u32::from_le_bytes(b[0x60..0x64].try_into().unwrap()) as usize;
+        let mut any = false;
+        for i in 0..n {
+            let e = 101 + i * 25;
+            if b[e + 8] == 128 {
+                b[e + 8] = 129;
+                any = true;
+            }
+        }
+        any
+    });
+    assert!(n > 0);
+    let msg = b"data in the middle of a hole";
+    let (&blk, _) = d.blocks.iter().find(|(_, b)| b.starts_with(msg)).unwrap();
+    d.blocks.get_mut(&blk).unwrap()[100] ^= 0xFF;
+    let fs = open(d.clone());
+    let f = node(&fs, "/sparse/mid.bin");
+    let mut buf = vec![0u8; 4096];
+    match fs.read_at(f, 524_288, &mut buf) {
+        Err(FsError::Corrupt(m)) => assert!(m.contains("no data checksum"), "{m}"),
+        other => panic!("unverified data returned: {other:?}"),
+    }
+    // Holes and inline data need no checksum.
+    assert_eq!(fs.read_at(f, 0, &mut buf).unwrap(), 4096);
+    let fs = open_dev(
+        d,
+        BtrfsOptions {
+            verify_data_checksums: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let f = node(&fs, "/sparse/mid.bin");
+    assert_eq!(fs.read_at(f, 524_288, &mut buf).unwrap(), 4096);
+}
+
+#[test]
+fn superblock_mirror_fallback_rules() {
+    const MIRROR: usize = 0x400_0000;
+    let d = fixture();
+    assert!(
+        d.size as usize >= MIRROR + 4096,
+        "fixture has a 64 MiB mirror"
+    );
+    assert_eq!(&get(&d, MIRROR + 0x40, 8), b"_BHRfS_M");
+
+    // Primary wiped (e.g. another filesystem formatted over it): not btrfs,
+    // even though the stale mirror is intact.
+    let mut z = d.clone();
+    put(&mut z, SB, &[0u8; 4096]);
+    assert!(matches!(
+        open_dev(z, Default::default()),
+        Err(FsError::Corrupt(m)) if m.contains("magic")
+    ));
+
+    // Primary present but with a bad checksum: the matching mirror is used.
+    let mut bad = d.clone();
+    let mut sb = get(&bad, SB, 4096);
+    sb[0x100] ^= 1;
+    put(&mut bad, SB, &sb);
+    let fs = open(bad.clone());
+    assert!(fs.info().warnings.iter().any(|w| w.contains("superblock")));
+    let diff = compare(&expected(), &common::manifest_of_reader(&fs), &strict());
+    assert!(diff.is_empty(), "{diff:#?}");
+
+    // ... but not a mirror from another generation.
+    let mut stale = bad.clone();
+    let mut m = get(&stale, MIRROR, 4096);
+    let g = u64_at(&m, 0x48) - 1;
+    m[0x48..0x50].copy_from_slice(&g.to_le_bytes());
+    let c = CsumType::Crc32c.compute(&m[0x20..]);
+    m[..32].copy_from_slice(&c);
+    put(&mut stale, MIRROR, &m);
+    assert!(open_dev(stale, Default::default()).is_err());
+
+    // ... nor a mirror of another filesystem.
+    let mut other = bad;
+    let mut m = get(&other, MIRROR, 4096);
+    m[0x20] ^= 1;
+    let c = CsumType::Crc32c.compute(&m[0x20..]);
+    m[..32].copy_from_slice(&c);
+    put(&mut other, MIRROR, &m);
+    assert!(open_dev(other, Default::default()).is_err());
+}
+
+/// Generation of fs-tree leaves rolled back (a lost or misdirected write
+/// leaving an older, internally consistent block): refused.
+#[test]
+fn stale_tree_block_generation_is_detected() {
+    let is_fs_leaf = |b: &[u8]| b[0x64] == 0 && u64_at(b, 0x58) == 5;
+    // All copies stale: error.
+    let mut d = fixture();
+    let n = patch_blocks(&mut d, |b| {
+        if !is_fs_leaf(b) {
+            return false;
+        }
+        let g = u64_at(b, 0x50) - 1;
+        b[0x50..0x58].copy_from_slice(&g.to_le_bytes());
+        true
+    });
+    assert!(n > 0);
+    let fs = open(d);
+    match fs.read_dir(fs.root()) {
+        Err(FsError::Corrupt(m)) => assert!(m.contains("generation"), "{m}"),
+        other => panic!("stale block accepted: {other:?}"),
+    }
+
+    // Wrong owner: error.
+    let mut d = fixture();
+    patch_blocks(&mut d, |b| {
+        if !is_fs_leaf(b) {
+            return false;
+        }
+        b[0x58..0x60].copy_from_slice(&7u64.to_le_bytes());
+        true
+    });
+    let fs = open(d);
+    match fs.read_dir(fs.root()) {
+        Err(FsError::Corrupt(m)) => assert!(m.contains("owner"), "{m}"),
+        other => panic!("foreign block accepted: {other:?}"),
+    }
+
+    // Only one DUP copy stale (the first, then the second, so the reader's
+    // first choice is stale in one of the runs): the other copy is used.
+    let d = fixture();
+    for which in 0..2 {
+        let mut one = d.clone();
+        let mut seen: std::collections::HashMap<u64, usize> = Default::default();
+        let mut stale = 0;
+        for off in tree_blocks(&d) {
+            let mut b = get(&d, off, NODESIZE);
+            if !is_fs_leaf(&b) {
+                continue;
+            }
+            let k = seen.entry(u64_at(&b, 0x30)).or_default();
+            *k += 1;
+            if *k != which + 1 {
+                continue;
+            }
+            let g = u64_at(&b, 0x50) - 1;
+            b[0x50..0x58].copy_from_slice(&g.to_le_bytes());
+            let c = CsumType::Crc32c.compute(&b[0x20..]);
+            b[..32].copy_from_slice(&c);
+            put(&mut one, off, &b);
+            stale += 1;
+        }
+        assert!(stale > 0);
+        // Unreferenced leftovers of mkfs have a single copy.
+        assert!(seen.values().filter(|&&n| n == 2).count() >= 3, "{seen:?}");
+        let fs = open(one);
+        let diff = compare(&expected(), &common::manifest_of_reader(&fs), &strict());
+        assert!(diff.is_empty(), "copy {which}: {diff:#?}");
+    }
+}
+
+/// A subvolume whose ROOT_ITEM has refs == 0 is being deleted: the kernel
+/// refuses to open it, so must we.
+#[test]
+fn deleted_subvolume_is_not_exposed() {
+    let mut d = fixture();
+    let n = patch_items(&mut d, |oid, ty, it| {
+        if ty != 132 || oid != 5 {
+            return false;
+        }
+        it[216..220].copy_from_slice(&0u32.to_le_bytes());
+        true
+    });
+    assert!(n > 0);
+    assert!(matches!(
+        open_dev(d.clone(), Default::default()),
+        Err(FsError::NotFound(_))
+    ));
+    assert!(open_dev(
+        d,
+        BtrfsOptions {
+            subvolume: Some(5),
+            ..Default::default()
+        }
+    )
+    .is_err());
+}
+
 static OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Bounded walk used by the mutation fuzzer: must never panic.
@@ -359,17 +628,34 @@ fn fuzz_cases() -> u32 {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(fuzz_cases()))]
     /// Mutation fuzzing of the real image: flip bytes in metadata/data
-    /// blocks (checksums off, so mutations reach the parsers), open, walk.
+    /// blocks, open, walk. With `reseal`, the checksums of mutated tree
+    /// blocks and superblocks are recomputed, so mutations also reach the
+    /// parsers and the verified data paths with checksums on.
     #[test]
     fn mutated_fixture_never_panics(
         muts in proptest::collection::vec((any::<prop::sample::Index>(), 0usize..4096, 1u8..=255), 1..12),
         verify in any::<bool>(),
+        reseal in any::<bool>(),
     ) {
         let mut d = fixture();
+        let sealed: std::collections::HashSet<u64> = if reseal {
+            let mut s: std::collections::HashSet<u64> =
+                tree_blocks(&d).into_iter().map(|o| (o / common::PACK_BLOCK) as u64).collect();
+            s.insert((SB / common::PACK_BLOCK) as u64);
+            s.insert((0x400_0000 / common::PACK_BLOCK) as u64);
+            s
+        } else {
+            Default::default()
+        };
         let keys: Vec<u64> = d.blocks.keys().copied().collect();
         for (idx, off, x) in muts {
             let k = keys[idx.index(keys.len())];
-            d.blocks.get_mut(&k).unwrap()[off] ^= x;
+            let b = d.blocks.get_mut(&k).unwrap();
+            b[off] ^= x;
+            if sealed.contains(&k) {
+                let c = CsumType::Crc32c.compute(&b[0x20..]);
+                b[..32].copy_from_slice(&c);
+            }
         }
         let opts = BtrfsOptions {
             verify_checksums: verify,

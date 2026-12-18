@@ -1,13 +1,18 @@
 //! Pure-Rust, read-only Btrfs reader.
 //!
-//! Supported: superblock (with mirror fallback), all four checksum types
-//! (crc32c, xxhash64, sha256, blake2b-256) verified on the superblock, every
-//! tree block and — when present in the checksum tree — on file data;
+//! Supported: superblock (mirror fallback only when the primary has the
+//! magic but is damaged, and only to a mirror with the same fsid and
+//! generation), all four checksum types (crc32c, xxhash64, sha256,
+//! blake2b-256) verified on the superblock, every tree block (plus the
+//! generation and owner its parent expects) and on file data of inodes
+//! without NODATASUM (a sector missing from the checksum tree is an error,
+//! as in the kernel);
 //! sys_chunk_array + chunk tree logical→physical mapping for SINGLE and DUP
 //! (and single-device mirrored) profiles with fallback to the second copy of
 //! a DUP block on checksum failure; root tree, subvolumes and snapshots
 //! (exposed as directories, as the kernel does), the default subvolume as
-//! the volume root; INODE_ITEM, DIR_INDEX (listing), DIR_ITEM (hashed
+//! the volume root (subvolumes being deleted, refs == 0, are hidden as the
+//! kernel does); INODE_ITEM, DIR_INDEX (listing), DIR_ITEM (hashed
 //! lookup), XATTR_ITEM, EXTENT_DATA (inline, regular, prealloc read as
 //! zeros, explicit holes and NO_HOLES implicit holes), zlib/LZO/zstd
 //! compressed extents (inline and regular), symlinks, hard links,
@@ -48,7 +53,8 @@ pub use csum::CsumType;
 pub struct BtrfsOptions {
     /// Verify superblock and tree block checksums.
     pub verify_checksums: bool,
-    /// Verify file data against the checksum tree (when checksums exist).
+    /// Verify file data against the checksum tree (inodes without
+    /// NODATASUM; a missing checksum is reported as corruption).
     pub verify_data_checksums: bool,
     /// Subvolume to expose as the root (`None` = the default subvolume, as
     /// a plain `mount` would show; `Some(5)` = the top-level tree).
@@ -202,6 +208,8 @@ impl BtrfsFs {
         let chunk_root = TreeRoot {
             bytenr: sb.chunk_root,
             level: sb.chunk_root_level,
+            generation: sb.chunk_root_generation,
+            owner: CHUNK_TREE_OBJECTID,
         };
         let mut full = meta.chunks.clone();
         for (k, d) in meta.range(
@@ -217,10 +225,13 @@ impl BtrfsFs {
         let root_tree = TreeRoot {
             bytenr: sb.root,
             level: sb.root_level,
+            generation: sb.generation,
+            owner: ROOT_TREE_OBJECTID,
         };
-        // Subvolumes: the top-level tree (5) and ids 256..=-256.
-        let mut subvols: Vec<Subvolume> = Vec::new();
-        let mut by_id = HashMap::new();
+        // Subvolumes: the top-level tree (5) and ids >= 256 (kernel
+        // `is_fstree`). Several ROOT_ITEMs for one id: the last (highest
+        // offset) wins.
+        let mut latest: std::collections::BTreeMap<u64, RootItem> = Default::default();
         let mut csum_root = None;
         for (k, d) in meta.range(
             root_tree,
@@ -230,46 +241,53 @@ impl BtrfsFs {
             if k.ty != ROOT_ITEM {
                 continue;
             }
-            let is_subvol = k.objectid == FS_TREE_OBJECTID
-                || (FIRST_FREE_OBJECTID..=LAST_FREE_OBJECTID).contains(&k.objectid);
             if k.objectid == CSUM_TREE_OBJECTID {
                 let r = RootItem::parse(&d)?;
                 csum_root = Some(TreeRoot {
                     bytenr: r.bytenr,
                     level: r.level,
+                    generation: r.generation,
+                    owner: CSUM_TREE_OBJECTID,
                 });
+            } else if tree::is_fstree(k.objectid) {
+                if latest.len() > MAX_SUBVOLS && !latest.contains_key(&k.objectid) {
+                    return Err(FsError::Unsupported(format!(
+                        "btrfs: more than {MAX_SUBVOLS} subvolumes"
+                    )));
+                }
+                latest.insert(k.objectid, RootItem::parse(&d)?);
+            }
+        }
+        let mut subvols: Vec<Subvolume> = Vec::new();
+        let mut by_id = HashMap::new();
+        for (id, r) in latest {
+            if r.refs == 0 {
+                // Deleted but not yet cleaned up: its blocks may already be
+                // reused. The kernel refuses it (btrfs_get_root_ref).
                 continue;
             }
-            if !is_subvol {
-                continue;
-            }
-            let r = RootItem::parse(&d)?;
-            let sv = Subvolume {
-                id: k.objectid,
-                root_dirid: r.root_dirid,
-                read_only: r.flags & ROOT_SUBVOL_RDONLY != 0,
-                root: TreeRoot {
-                    bytenr: r.bytenr,
-                    level: r.level,
-                },
-            };
             if r.root_dirid > INO_MASK {
                 return Err(FsError::corrupt(
                     "btrfs: subvolume root directory id too large",
                 ));
             }
-            // Several ROOT_ITEMs for one id: the last (highest offset) wins.
-            if let Some(&i) = by_id.get(&k.objectid) {
-                subvols[i] = sv;
-            } else {
-                if subvols.len() >= MAX_SUBVOLS {
-                    return Err(FsError::Unsupported(format!(
-                        "btrfs: more than {MAX_SUBVOLS} subvolumes"
-                    )));
-                }
-                by_id.insert(k.objectid, subvols.len());
-                subvols.push(sv);
+            if subvols.len() >= MAX_SUBVOLS {
+                return Err(FsError::Unsupported(format!(
+                    "btrfs: more than {MAX_SUBVOLS} subvolumes"
+                )));
             }
+            by_id.insert(id, subvols.len());
+            subvols.push(Subvolume {
+                id,
+                root_dirid: r.root_dirid,
+                read_only: r.flags & ROOT_SUBVOL_RDONLY != 0,
+                root: TreeRoot {
+                    bytenr: r.bytenr,
+                    level: r.level,
+                    generation: r.generation,
+                    owner: id,
+                },
+            });
         }
         // Default subvolume: DIR_ITEM "default" in the root tree directory.
         let default_id = match opts.subvolume {
@@ -292,7 +310,9 @@ impl BtrfsFs {
             }
         };
         let &idx = by_id.get(&default_id).ok_or_else(|| {
-            FsError::NotFound(format!("btrfs: subvolume {default_id} does not exist"))
+            FsError::NotFound(format!(
+                "btrfs: subvolume {default_id} does not exist (or is being deleted)"
+            ))
         })?;
         if default_id != FS_TREE_OBJECTID && opts.subvolume.is_none() {
             warnings.push(format!(
@@ -450,6 +470,19 @@ impl BtrfsFs {
                     } else if fe.ty == FILE_EXTENT_PREALLOC {
                         ExtKind::Prealloc
                     } else {
+                        let ss64 = u64::from(ss);
+                        if !fe.disk_bytenr.is_multiple_of(ss64)
+                            || !fe.disk_num_bytes.is_multiple_of(ss64)
+                        {
+                            return Err(FsError::corrupt(format!(
+                                "btrfs: disk extent of inode {ino} is not sector aligned"
+                            )));
+                        }
+                        if fe.disk_bytenr.checked_add(fe.disk_num_bytes).is_none() {
+                            return Err(FsError::corrupt(format!(
+                                "btrfs: disk extent of inode {ino} overflows the address space"
+                            )));
+                        }
                         let end = fe.offset.checked_add(fe.num_bytes);
                         if fe.compression == compress::COMPRESS_NONE {
                             if end.is_none_or(|e| e > fe.disk_num_bytes) {
@@ -499,21 +532,26 @@ impl BtrfsFs {
         Ok(out)
     }
 
-    /// Data checksums for the sectors of `[start, start+len)` (`None` where
-    /// the checksum tree has no entry).
-    fn data_csums(&self, start: u64, len: u64) -> Result<Vec<Option<Vec<u8>>>> {
+    /// Data checksums for the sectors of `[start, start+len)`. A sector
+    /// without an entry in the checksum tree is an error, as in the kernel
+    /// (`btrfs_lookup_bio_sums` verifies such a sector against a zero
+    /// checksum and fails the read): callers only ask for inodes without
+    /// NODATASUM, whose every data sector must have a checksum.
+    fn data_csums(&self, start: u64, len: u64) -> Result<Vec<Vec<u8>>> {
         let ss = u64::from(self.sb.sectorsize);
         let n = (len / ss) as usize;
-        let mut out = vec![None; n];
+        let mut out: Vec<Option<Vec<u8>>> = vec![None; n];
         let Some(root) = self.csum_root else {
-            return Ok(out);
+            return Err(FsError::corrupt("btrfs: no checksum tree to verify data"));
         };
         if len == 0 {
-            return Ok(out);
+            return Ok(Vec::new());
         }
         let cs = self.sb.csum_type.size();
         let max_cover = (u64::from(self.sb.nodesize) / cs as u64) * ss;
-        let end = start + len;
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| FsError::corrupt("btrfs: data range overflows"))?;
         let items = self.meta.range(
             root,
             Key::new(
@@ -544,7 +582,17 @@ impl BtrfsFs {
                 a += ss;
             }
         }
-        Ok(out)
+        out.into_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                s.ok_or_else(|| {
+                    FsError::corrupt(format!(
+                        "btrfs: no data checksum for the sector at logical {} (inode without NODATASUM)",
+                        start + i as u64 * ss
+                    ))
+                })
+            })
+            .collect()
     }
 
     /// Read `buf.len()` bytes at logical `addr` (sector aligned when
@@ -561,15 +609,13 @@ impl BtrfsFs {
             let res = self.meta.read_mirror(addr, mirror, buf).and_then(|copies| {
                 if let Some(sums) = &sums {
                     for (i, s) in sums.iter().enumerate() {
-                        if let Some(s) = s {
-                            let sec = &buf[i * ss as usize..(i + 1) * ss as usize];
-                            if !self.sb.csum_type.matches(sec, s) {
-                                return Err(FsError::corrupt(format!(
-                                    "btrfs: data checksum mismatch at logical {} ({})",
-                                    addr + i as u64 * ss,
-                                    self.sb.csum_type.name()
-                                )));
-                            }
+                        let sec = &buf[i * ss as usize..(i + 1) * ss as usize];
+                        if !self.sb.csum_type.matches(sec, s) {
+                            return Err(FsError::corrupt(format!(
+                                "btrfs: data checksum mismatch at logical {} ({})",
+                                addr + i as u64 * ss,
+                                self.sb.csum_type.name()
+                            )));
                         }
                     }
                 }
@@ -600,11 +646,15 @@ impl BtrfsFs {
         }
         let ss = u64::from(self.sb.sectorsize);
         let mut done = 0usize;
+        let overflow = || FsError::corrupt("btrfs: data address overflow");
         while done < dst.len() {
-            let a = addr + done as u64;
+            let a = addr.checked_add(done as u64).ok_or_else(overflow)?;
             let a0 = a - a % ss;
             let want = ((dst.len() - done) as u64).min(READ_STEP);
-            let a1 = (a + want).div_ceil(ss) * ss;
+            let a1 = a
+                .checked_add(want)
+                .and_then(|e| e.div_ceil(ss).checked_mul(ss))
+                .ok_or_else(overflow)?;
             let mut tmp = vec![0u8; (a1 - a0) as usize];
             self.read_data(a0, &mut tmp, true)?;
             let s = (a - a0) as usize;
@@ -616,7 +666,11 @@ impl BtrfsFs {
 
     fn read_chunked(&self, addr: u64, dst: &mut [u8], verify: bool) -> Result<()> {
         for (i, c) in dst.chunks_mut(READ_STEP as usize).enumerate() {
-            self.read_data(addr + (i as u64) * READ_STEP, c, verify)?;
+            let a = (i as u64)
+                .checked_mul(READ_STEP)
+                .and_then(|o| addr.checked_add(o))
+                .ok_or_else(|| FsError::corrupt("btrfs: data address overflow"))?;
+            self.read_data(a, c, verify)?;
         }
         Ok(())
     }
@@ -626,9 +680,11 @@ impl BtrfsFs {
             return Ok(d);
         }
         let (disk, disk_len, comp, ram) = key;
+        if disk.checked_add(disk_len).is_none() {
+            return Err(FsError::corrupt("btrfs: compressed extent overflows"));
+        }
         let mut raw = vec![0u8; disk_len as usize];
-        let ss = u64::from(self.sb.sectorsize);
-        let verify = verify && disk.is_multiple_of(ss) && disk_len.is_multiple_of(ss);
+        // Sector alignment of `disk`/`disk_len` is checked in `extents`.
         self.read_data(disk, &mut raw, verify)?;
         let d = Arc::new(compress::decompress(comp, &raw, ram, self.sb.sectorsize)?);
         lock(&self.decomp).put(key, d.clone());
@@ -677,8 +733,10 @@ impl BtrfsFs {
                             ram,
                         } => {
                             if *comp == compress::COMPRESS_NONE {
-                                let a = disk
-                                    .checked_add(ext_off + in_ext)
+                                let a = ext_off
+                                    .checked_add(in_ext)
+                                    .and_then(|o| disk.checked_add(o))
+                                    .filter(|a| a.checked_add(n as u64).is_some())
                                     .ok_or_else(|| FsError::corrupt("btrfs: address overflow"))?;
                                 self.read_plain(a, dst, verify)?;
                             } else {
@@ -715,42 +773,66 @@ fn node_id(idx: usize, ino: u64) -> Result<NodeId> {
     Ok(((idx as u64) << INO_BITS) | ino)
 }
 
+/// Read the primary superblock. The mirrors (64 MiB, 256 GiB) are used only
+/// when the primary still carries the btrfs magic but is otherwise unusable
+/// (typically a checksum failure), and only a mirror with the primary's
+/// fsid and generation is accepted. A primary without the magic means the
+/// device is not (or no longer) btrfs: mkfs of another filesystem leaves
+/// the old mirrors in place, and the kernel and libblkid ignore them too.
 fn read_superblock(
     dev: &DeviceRef,
     verify: bool,
     warnings: &mut Vec<String>,
 ) -> Result<Superblock> {
-    let mut first_err = None;
-    for (i, &off) in sb::SUPER_OFFSETS.iter().enumerate() {
+    let primary_off = sb::SUPER_OFFSETS[0];
+    if primary_off + sb::SUPER_SIZE as u64 > dev.size() {
+        return Err(FsError::corrupt("btrfs: device too small for a superblock"));
+    }
+    let primary = dev.read_vec(primary_off, sb::SUPER_SIZE)?;
+    let primary_err = match Superblock::parse(&primary, primary_off, verify) {
+        Ok(s) => return Ok(s),
+        Err(e) => e,
+    };
+    if matches!(primary_err, FsError::Unsupported(_)) || &primary[0x40..0x48] != sb::MAGIC {
+        return Err(primary_err);
+    }
+    let fsid = &primary[0x20..0x30];
+    let generation = &primary[0x48..0x50];
+    let mut rejected = Vec::new();
+    for &off in &sb::SUPER_OFFSETS[1..] {
         if off + sb::SUPER_SIZE as u64 > dev.size() {
             break;
         }
         let res = dev
             .read_vec(off, sb::SUPER_SIZE)
             .map_err(FsError::from)
-            .and_then(|b| Superblock::parse(&b, off, verify));
+            .and_then(|b| {
+                let s = Superblock::parse(&b, off, verify)?;
+                if b[0x20..0x30] != *fsid || b[0x48..0x50] != *generation {
+                    return Err(FsError::corrupt(format!(
+                        "btrfs: superblock copy at {off} has another fsid or generation than the primary"
+                    )));
+                }
+                Ok(s)
+            });
         match res {
             Ok(s) => {
-                if i > 0 {
-                    warnings.push(format!(
-                        "primary superblock unusable ({}); using the copy at {off}",
-                        first_err
-                            .as_ref()
-                            .map(|e: &FsError| e.to_string())
-                            .unwrap_or_default()
-                    ));
-                }
+                warnings.push(format!(
+                    "primary superblock unusable ({primary_err}); using the copy at {off} (same fsid and generation)"
+                ));
                 return Ok(s);
             }
-            Err(e) => {
-                if i == 0 && matches!(e, FsError::Unsupported(_)) {
-                    return Err(e);
-                }
-                first_err.get_or_insert(e);
-            }
+            Err(e) => rejected.push(e.to_string()),
         }
     }
-    Err(first_err.unwrap_or_else(|| FsError::corrupt("btrfs: device too small for a superblock")))
+    if rejected.is_empty() {
+        Err(primary_err)
+    } else {
+        Err(FsError::corrupt(format!(
+            "{primary_err}; no usable superblock copy: {}",
+            rejected.join("; ")
+        )))
+    }
 }
 
 fn file_type_of(mode: u32) -> FileType {
@@ -798,6 +880,9 @@ pub fn btrfs_capabilities() -> Capabilities {
         names: NameRules::posix(),
         notes: vec![
             "superblock, tree block and file data checksums verified (crc32c, xxhash64, sha256, blake2b); DUP copies used as fallback".into(),
+            "file data of inodes without NODATASUM must have checksums: a sector missing from the checksum tree is refused as corrupt (as the kernel does); NODATASUM files are read unverified".into(),
+            "tree blocks must carry the generation and owner their parent records (stale or misdirected writes refused, other DUP copy tried)".into(),
+            "superblock mirrors used only when the primary has the btrfs magic but is damaged, and only with the same fsid and generation".into(),
             "zlib, LZO and zstd compressed extents decompressed (inline and regular)".into(),
             "the default subvolume is the root; nested subvolumes and snapshots appear as directories (subvolume ids selectable via options)".into(),
             "the tree log is never replayed (read-only)".into(),
