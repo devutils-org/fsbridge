@@ -58,6 +58,13 @@ pub struct CopyArgs {
     /// Print every planned entry (dry-run) / every outcome.
     #[arg(short, long)]
     pub verbose: bool,
+    /// MiB of plan records (and of outcome records) kept in memory before
+    /// they are moved to a temporary file (0 = always on disk).
+    #[arg(long, default_value_t = fsbridge_transfer::DEFAULT_SPILL_THRESHOLD >> 20)]
+    pub spill_threshold_mib: u64,
+    /// Directory for those temporary files (default: <state dir>/spill).
+    #[arg(long)]
+    pub spill_dir: Option<PathBuf>,
 }
 
 fn parse_rate(s: &str) -> Result<u64, String> {
@@ -90,6 +97,8 @@ fn options(a: &CopyArgs) -> Result<TransferOptions, CliError> {
         preserve_owner: a.preserve_owner,
         sparse: !a.no_sparse,
         no_space_check: a.no_space_check,
+        spill_threshold: a.spill_threshold_mib.saturating_mul(1 << 20),
+        spill_dir: a.spill_dir.clone(),
         ..Default::default()
     };
     match a.verify.parse::<fsbridge_integrity::VerifyLevel>() {
@@ -195,7 +204,7 @@ fn print_report(r: &TransferReport, out: &Out, verbose: bool) {
         out.line(format!("blocking: ... and {} more", r.blocking.len() - 50));
     }
     let mut issues = 0;
-    for e in &r.entries {
+    for e in r.entries.iter() {
         let interesting = verbose
             || !matches!(
                 e.status,
@@ -340,7 +349,8 @@ fn run_transfer(
     out.log("info", format!("planning {source} -> {destination}"));
     let plan = build_plan(reader, src_path, writer, dest_root, opts, &done)?;
     if opts.dry_run && !out.json {
-        for e in &plan.entries {
+        for e in plan.entries() {
+            let e = e?;
             if verbose
                 || !matches!(e.action, Action::CopyFile | Action::CreateDir)
                 || !e.issues.is_empty()
@@ -443,7 +453,8 @@ fn dry_run_missing(
     if out.json {
         out.emit(&plan);
     } else {
-        for e in &plan.entries {
+        for e in plan.entries() {
+            let e = e?;
             if verbose
                 || !matches!(e.action, Action::CopyFile | Action::CreateDir)
                 || !e.issues.is_empty()
@@ -527,9 +538,9 @@ impl FilesystemWriter for DryWriter {
 }
 
 pub fn resume(id: &str, jobs: Option<usize>, out: &Out) -> R {
-    let (journal, records) = Journal::open(id)?;
+    // Records are folded as they are read: memory is the resume state only.
+    let (journal, state) = Journal::open_state(id)?;
     let h = journal.header.clone();
-    let state = ResumeState::from_records(&records);
     out.log(
         "info",
         format!(
@@ -611,12 +622,16 @@ pub fn list(out: &Out) -> R {
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
             let id = e.file_name().to_string_lossy().into_owned();
-            if let Ok((j, recs)) = Journal::open(&id) {
-                let status = recs.iter().rev().find_map(|r| match r {
-                    fsbridge_transfer::JournalRecord::Finished { status } => Some(status.clone()),
-                    _ => None,
-                });
-                let done = ResumeState::from_records(&recs).done.len();
+            let mut status = None;
+            let mut st = ResumeState::default();
+            let opened = Journal::open_with_each(&id, |r| {
+                if let fsbridge_transfer::JournalRecord::Finished { status: s } = &r {
+                    status = Some(s.clone());
+                }
+                st.apply(r);
+            });
+            if let Ok(j) = opened {
+                let done = st.done.len();
                 rows.push(serde_json::json!({"id": id, "created": j.header.created, "source": j.header.source,
                     "destination": j.header.destination, "status": status.unwrap_or_else(|| "interrupted".into()), "entries_done": done}));
             }

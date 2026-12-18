@@ -121,6 +121,22 @@ impl Journal {
     }
 
     pub fn open(id: &str) -> std::io::Result<(Self, Vec<JournalRecord>)> {
+        let mut records = Vec::new();
+        let j = Self::open_with_each(id, |r| records.push(r))?;
+        Ok((j, records))
+    }
+
+    /// Like [`Journal::open`], but folds the records into a [`ResumeState`]
+    /// as they are read instead of keeping them all in memory (resume of
+    /// very large transfers).
+    pub fn open_state(id: &str) -> std::io::Result<(Self, ResumeState)> {
+        let mut st = ResumeState::default();
+        let j = Self::open_with_each(id, |r| st.apply(r))?;
+        Ok((j, st))
+    }
+
+    /// Open a journal, handing every record to `each` in order.
+    pub fn open_with_each(id: &str, mut each: impl FnMut(JournalRecord)) -> std::io::Result<Self> {
         if id.contains('/') || id.contains('\\') || id.contains("..") {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -130,13 +146,12 @@ impl Journal {
         let dir = state_dir().join("transfers").join(id);
         let header: TransferHeader =
             serde_json::from_slice(&std::fs::read(dir.join("header.json"))?)?;
-        let mut records = Vec::new();
         if let Ok(f) = std::fs::File::open(dir.join("journal.jsonl")) {
             for line in std::io::BufReader::new(f).lines() {
                 let line = line?;
                 // A torn last line (crash mid-write) is ignored.
                 if let Ok(r) = serde_json::from_str(&line) {
-                    records.push(r);
+                    each(r);
                 }
             }
         }
@@ -144,14 +159,11 @@ impl Journal {
             .create(true)
             .append(true)
             .open(dir.join("journal.jsonl"))?;
-        Ok((
-            Self {
-                dir,
-                header,
-                file: Mutex::new(std::io::BufWriter::new(f)),
-            },
-            records,
-        ))
+        Ok(Self {
+            dir,
+            header,
+            file: Mutex::new(std::io::BufWriter::new(f)),
+        })
     }
 
     pub fn record(&self, r: &JournalRecord) {
@@ -174,8 +186,18 @@ impl Journal {
     }
 
     pub fn write_report(&self, report: &crate::TransferReport) -> std::io::Result<PathBuf> {
+        // Streamed: the per-entry part is decoded on the fly.
         let p = self.dir.join("report.json");
-        std::fs::write(&p, serde_json::to_vec_pretty(report)?)?;
+        let r = (|| -> std::io::Result<()> {
+            let mut w = std::io::BufWriter::new(std::fs::File::create(&p)?);
+            serde_json::to_writer_pretty(&mut w, report)?;
+            w.flush()
+        })();
+        if let Err(e) = r {
+            // Never leave a truncated report behind.
+            let _ = std::fs::remove_file(&p);
+            return Err(e);
+        }
         Ok(p)
     }
 }
@@ -196,22 +218,27 @@ impl ResumeState {
     pub fn from_records(recs: &[JournalRecord]) -> Self {
         let mut s = Self::default();
         for r in recs {
-            match r {
-                JournalRecord::Done {
-                    key, size, hash, ..
-                } => {
-                    s.done.insert(key.clone(), (*size, hash.clone()));
-                    s.checkpoints.remove(key);
-                }
-                JournalRecord::Checkpoint { key, offset, .. } => {
-                    s.checkpoints.insert(key.clone(), *offset);
-                }
-                JournalRecord::Failed { key, .. } => {
-                    s.done.remove(key);
-                }
-                JournalRecord::Finished { .. } => {}
-            }
+            s.apply(r.clone());
         }
         s
+    }
+
+    /// Fold one journal record into the state.
+    pub fn apply(&mut self, r: JournalRecord) {
+        match r {
+            JournalRecord::Done {
+                key, size, hash, ..
+            } => {
+                self.checkpoints.remove(&key);
+                self.done.insert(key, (size, hash));
+            }
+            JournalRecord::Checkpoint { key, offset, .. } => {
+                self.checkpoints.insert(key, offset);
+            }
+            JournalRecord::Failed { key, .. } => {
+                self.done.remove(&key);
+            }
+            JournalRecord::Finished { .. } => {}
+        }
     }
 }

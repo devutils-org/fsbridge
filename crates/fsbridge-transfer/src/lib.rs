@@ -11,7 +11,13 @@
 //!   errors, and the final rename is no-replace);
 //! * a file appears under its final name only after its content was
 //!   written (and, at `verified`/`strict`, re-read and hash-compared);
-//! * memory is bounded by `workers × chunk_size × 3`;
+//! * data buffers are bounded by `workers × chunk_size × 3`;
+//! * per-entry state is compact: plan and outcome records are encoded into
+//!   record logs that stay in memory up to
+//!   [`TransferOptions::spill_threshold`] bytes each and then spill to an
+//!   anonymous temporary file; what remains in memory is about 18 bytes
+//!   per entry plus the execution work lists (16 bytes per regular file,
+//!   4 bytes per directory / link), see `plan.rs` for the full bound;
 //! * every failure is attributed to a path in the report.
 
 #![forbid(unsafe_code)]
@@ -22,6 +28,7 @@ pub mod plan;
 pub mod progress;
 mod rate;
 pub mod report;
+mod store;
 
 pub use exec::{execute, verify_transfer, Labels};
 
@@ -40,9 +47,9 @@ pub fn exec_labels(
     }
 }
 pub use journal::{state_dir, Journal, JournalRecord};
-pub use plan::{build_plan, Action, Plan, PlanEntry};
+pub use plan::{build_plan, Action, Plan, PlanEntries, PlanEntry};
 pub use progress::{Progress, ProgressSnapshot};
-pub use report::{EntryOutcome, OutcomeStatus, TransferReport, TransferStatus};
+pub use report::{EntryOutcome, OutcomeStatus, ReportEntries, TransferReport, TransferStatus};
 
 use fsbridge_integrity::{HashAlgo, VerifyLevel};
 use fsbridge_metadata::Policy;
@@ -94,6 +101,20 @@ pub struct TransferOptions {
     pub checkpoint_bytes: u64,
     /// Abort after this many consecutive source device errors (disconnection).
     pub max_consecutive_device_errors: u32,
+    /// Bytes of plan records (and, separately, of outcome records) kept in
+    /// memory before they are moved to a temporary file.
+    #[serde(default = "default_spill_threshold")]
+    pub spill_threshold: u64,
+    /// Directory for spill files (default: `<state dir>/spill`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spill_dir: Option<std::path::PathBuf>,
+}
+
+/// Default [`TransferOptions::spill_threshold`]: 64 MiB.
+pub const DEFAULT_SPILL_THRESHOLD: u64 = 64 << 20;
+
+fn default_spill_threshold() -> u64 {
+    DEFAULT_SPILL_THRESHOLD
 }
 
 impl Default for TransferOptions {
@@ -112,6 +133,8 @@ impl Default for TransferOptions {
             no_space_check: false,
             checkpoint_bytes: 256 << 20,
             max_consecutive_device_errors: 8,
+            spill_threshold: DEFAULT_SPILL_THRESHOLD,
+            spill_dir: None,
         }
     }
 }

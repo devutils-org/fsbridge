@@ -3,7 +3,11 @@
 use crate::journal::{key as jkey, JournalRecord, ResumeState};
 use crate::plan::{Action, Plan, PlanEntry};
 use crate::rate::RateLimiter;
-use crate::report::{EntryOutcome, OutcomeStatus, Totals, TransferReport, TransferStatus};
+use crate::report::{
+    outcome, EntryOutcome, OutcomeStatus, Outcomes, ReportEntries, Totals, TransferReport,
+    TransferStatus,
+};
+use crate::store::RecordLog;
 use crate::{Journal, Progress, TransferOptions};
 use fsbridge_core::{
     FileSink, FileType, FilesystemReader, FilesystemWriter, FsError, ReaderExt, VPath, WriteOptions,
@@ -131,9 +135,12 @@ fn produce(
                 return;
             }
             let n = cs.min(off + len - pos) as usize;
-            let mut buf = pool
-                .try_recv()
-                .unwrap_or_else(|_| vec![0u8; ctx.opts.chunk_size]);
+            // Sized to the chunk actually read: a 1 KiB file does not
+            // allocate (and zero) a whole `chunk_size` buffer.
+            let mut buf = pool.try_recv().unwrap_or_default();
+            if buf.len() < n {
+                buf.resize(n, 0);
+            }
             let mut got = 0;
             while got < n {
                 match ctx
@@ -263,11 +270,21 @@ fn copy_into(
     let segs = segments(ranges, size);
     let mut written_to = resume_from; // logical position of the sink cursor
     let mut last_checkpoint = resume_from;
-    let (tx, rx) = sync_channel::<Chunk>(2);
+    // Files whose data fits in one chunk are read inline (no reader
+    // thread): the channel then holds every chunk, at most `chunk_size`
+    // bytes in total. Spawning a thread per small file costs time and, with
+    // glibc, per-thread arena memory.
+    let data_bytes: u64 = segs.iter().filter(|s| s.2).map(|s| s.1).sum();
+    let inline = data_bytes <= ctx.opts.chunk_size as u64 && segs.len() <= 64;
+    let (tx, rx) = sync_channel::<Chunk>(if inline { segs.len() + 1 } else { 2 });
     let (ptx, prx) = sync_channel::<Vec<u8>>(3);
     let mut result: Result<(), CopyErr> = Ok(());
     std::thread::scope(|s| {
-        s.spawn(|| produce(ctx, e, &segs, tx, prx));
+        if inline {
+            produce(ctx, e, &segs, tx, prx);
+        } else {
+            s.spawn(|| produce(ctx, e, &segs, tx, prx));
+        }
         for chunk in rx.iter() {
             if ctx.progress.is_cancelled() {
                 result = Err(CopyErr::Failed(FsError::Cancelled));
@@ -472,21 +489,6 @@ fn strict_check(ctx: &Ctx, e: &PlanEntry) -> Result<(), String> {
     Ok(())
 }
 
-fn outcome(e: &PlanEntry, status: OutcomeStatus) -> EntryOutcome {
-    EntryOutcome {
-        source: e.src.to_string(),
-        destination: e.dest.to_string(),
-        kind: format!("{:?}", e.md.file_type).to_lowercase(),
-        status,
-        error_code: None,
-        error: None,
-        size: (e.md.file_type == FileType::Regular).then_some(e.md.size),
-        hash: None,
-        issues: e.issues.clone(),
-        notes: vec![],
-    }
-}
-
 fn fail(mut o: EntryOutcome, err: &FsError) -> EntryOutcome {
     o.status = OutcomeStatus::Failed;
     o.error_code = Some(err.code().into());
@@ -494,8 +496,29 @@ fn fail(mut o: EntryOutcome, err: &FsError) -> EntryOutcome {
     o
 }
 
+/// Outcome recorded for an entry whose plan record could not be read back.
+fn unreadable_entry(err: &FsError) -> EntryOutcome {
+    EntryOutcome {
+        source: String::new(),
+        destination: String::new(),
+        kind: String::new(),
+        status: OutcomeStatus::Failed,
+        error_code: Some(err.code().into()),
+        error: Some(format!("cannot read the transfer plan back: {err}")),
+        size: None,
+        hash: None,
+        issues: vec![],
+        notes: vec![],
+    }
+}
+
 /// Execute a plan. Never call with a plan that has `blocking` reasons unless
 /// the caller explicitly decided so (the CLI refuses).
+///
+/// Memory: besides the plan, one compact outcome record per entry (kept in
+/// memory up to `opts.spill_threshold` bytes, then spilled like the plan),
+/// 9 bytes of outcome index per entry, and the work lists of this run
+/// (16 bytes per regular file, 4 bytes per directory / link / special file).
 #[allow(clippy::too_many_arguments)]
 pub fn execute(
     reader: &dyn FilesystemReader,
@@ -525,10 +548,19 @@ pub fn execute(
         consecutive_dev_errors: AtomicU32::new(0),
         abort_reason: Mutex::new(None),
     };
-    let n = plan.entries.len();
-    let outcomes: Vec<Mutex<Option<EntryOutcome>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    let n = plan.len();
+    let outcomes = Mutex::new(Outcomes::new(
+        n,
+        RecordLog::new(opts.spill_threshold, crate::plan::spill_dir(opts)),
+    ));
+    let lock = || outcomes.lock().unwrap_or_else(|e| e.into_inner());
     let set = |i: usize, o: EntryOutcome| {
-        *outcomes[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(o)
+        if let Err(err) = lock().set(i, &o) {
+            ctx.abort(format!("cannot record the transfer outcome: {err}"));
+        }
+    };
+    let store_abort = |err: &FsError| {
+        ctx.abort(format!("cannot read the transfer plan back: {err}"));
     };
     progress
         .bytes_total
@@ -545,42 +577,50 @@ pub fn execute(
     }
 
     if status_override.is_none() {
+        // Work lists (plan indices; the plan has fewer than 2^32 entries).
+        let mut files: Vec<(u64, u32)> = Vec::new();
+        let mut others: Vec<u32> = Vec::new();
+        let mut dirs: Vec<u32> = Vec::new();
         // 1. directories (pre-order) and non-file entries.
-        for (i, e) in plan.entries.iter().enumerate() {
+        for (i, e) in plan.entries().enumerate() {
             if progress.is_cancelled() {
                 break;
             }
+            let e = match e {
+                Ok(e) => e,
+                Err(err) => {
+                    store_abort(&err);
+                    break;
+                }
+            };
             match &e.action {
                 Action::CreateDir => {
-                    let o = outcome(e, OutcomeStatus::Ok);
+                    dirs.push(i as u32);
+                    let o = outcome(&e, OutcomeStatus::Ok);
                     match writer.create_dir(&e.dest) {
                         Ok(()) => set(i, o),
                         Err(err) => set(i, fail(o, &err)),
                     }
                 }
                 Action::Skip { reason } => {
-                    let mut o = outcome(e, OutcomeStatus::Skipped);
+                    let mut o = outcome(&e, OutcomeStatus::Skipped);
                     o.notes.push(reason.clone());
                     set(i, o);
                 }
                 Action::Error { code, message } => {
-                    let mut o = outcome(e, OutcomeStatus::Failed);
+                    let mut o = outcome(&e, OutcomeStatus::Failed);
                     o.error_code = Some(code.clone());
                     o.error = Some(message.clone());
                     set(i, o);
                 }
-                _ => {}
+                Action::CopyFile => files.push((e.md.size, i as u32)),
+                Action::Symlink { .. } | Action::Special | Action::HardLink { .. } => {
+                    others.push(i as u32)
+                }
             }
         }
-        // 2. regular files, largest first, bounded worker pool.
-        let mut files: Vec<usize> = plan
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| matches!(e.action, Action::CopyFile))
-            .map(|(i, _)| i)
-            .collect();
-        files.sort_by_key(|&i| std::cmp::Reverse(plan.entries[i].md.size));
+        // 2. regular files, largest first (ties in plan order), bounded worker pool.
+        files.sort_by_key(|&(size, _)| std::cmp::Reverse(size));
         let next = AtomicUsize::new(0);
         let workers = opts.workers.clamp(1, 64);
         std::thread::scope(|s| {
@@ -590,9 +630,15 @@ pub fn execute(
                         return;
                     }
                     let k = next.fetch_add(1, Ordering::SeqCst);
-                    let Some(&i) = files.get(k) else { return };
-                    let e = &plan.entries[i];
-                    let o = run_file(&ctx, e);
+                    let Some(&(_, i)) = files.get(k) else { return };
+                    let i = i as usize;
+                    let o = match plan.entry(i) {
+                        Ok(e) => run_file(&ctx, &e),
+                        Err(err) => {
+                            store_abort(&err);
+                            unreadable_entry(&err)
+                        }
+                    };
                     progress.files_done.fetch_add(1, Ordering::Relaxed);
                     if matches!(
                         o.status,
@@ -604,14 +650,24 @@ pub fn execute(
                 });
             }
         });
-        // 3. symlinks, specials, hard links.
-        for (i, e) in plan.entries.iter().enumerate() {
+        drop(files);
+        // 3. symlinks, specials, hard links (plan order).
+        for &i in &others {
             if progress.is_cancelled() {
                 break;
             }
+            let i = i as usize;
+            let e = match plan.entry(i) {
+                Ok(e) => e,
+                Err(err) => {
+                    store_abort(&err);
+                    set(i, unreadable_entry(&err));
+                    break;
+                }
+            };
             match &e.action {
                 Action::Symlink { .. } => {
-                    let mut o = outcome(e, OutcomeStatus::Ok);
+                    let mut o = outcome(&e, OutcomeStatus::Ok);
                     let t = e.link_target.as_deref().unwrap_or_default();
                     if writer.exists(&e.dest).ok().flatten().is_some()
                         && ctx.resume.done.contains_key(&jkey(&e.dest))
@@ -625,7 +681,7 @@ pub fn execute(
                             if t.first() == Some(&b'/') {
                                 o.notes.push("absolute symlink target now refers to the host filesystem namespace".into());
                             }
-                            o.notes.extend(apply_meta(&ctx, e));
+                            o.notes.extend(apply_meta(&ctx, &e));
                             if let Some(j) = journal {
                                 j.record(&JournalRecord::Done {
                                     dest: e.dest.to_string(),
@@ -641,10 +697,10 @@ pub fn execute(
                     }
                 }
                 Action::Special => {
-                    let mut o = outcome(e, OutcomeStatus::Ok);
+                    let mut o = outcome(&e, OutcomeStatus::Ok);
                     match writer.create_special(&e.dest, &e.md) {
                         Ok(()) => {
-                            o.notes.extend(apply_meta(&ctx, e));
+                            o.notes.extend(apply_meta(&ctx, &e));
                             set(i, o)
                         }
                         Err(FsError::Unsupported(m)) => {
@@ -656,20 +712,20 @@ pub fn execute(
                     }
                 }
                 Action::HardLink { of } => {
-                    let first_ok = outcomes[*of]
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .as_ref()
-                        .is_some_and(|o| {
-                            matches!(o.status, OutcomeStatus::Ok | OutcomeStatus::AlreadyDone)
-                        });
-                    let mut o = outcome(e, OutcomeStatus::Ok);
+                    let first_ok = matches!(
+                        lock().status(*of),
+                        Some(OutcomeStatus::Ok | OutcomeStatus::AlreadyDone)
+                    );
+                    let mut o = outcome(&e, OutcomeStatus::Ok);
                     if ctx.resume.done.contains_key(&jkey(&e.dest))
                         && writer.exists(&e.dest).ok().flatten().is_some()
                     {
                         o.status = OutcomeStatus::AlreadyDone;
                     } else if first_ok {
-                        match writer.hard_link(&plan.entries[*of].dest, &e.dest) {
+                        let linked = plan
+                            .entry(*of)
+                            .and_then(|first| writer.hard_link(&first.dest, &e.dest));
+                        match linked {
                             Ok(()) => {
                                 if let Some(j) = journal {
                                     j.record(&JournalRecord::Done {
@@ -684,13 +740,13 @@ pub fn execute(
                             Err(err) => {
                                 o.notes
                                     .push(format!("hard link failed ({err}); copied instead"));
-                                o = run_file_with(&ctx, e, o);
+                                o = run_file_with(&ctx, &e, o);
                             }
                         }
                     } else {
                         o.notes
                             .push("first link was not transferred; copied independently".into());
-                        o = run_file_with(&ctx, e, o);
+                        o = run_file_with(&ctx, &e, o);
                     }
                     progress.files_done.fetch_add(1, Ordering::Relaxed);
                     set(i, o);
@@ -698,14 +754,38 @@ pub fn execute(
                 _ => {}
             }
         }
+        drop(others);
         // 4. directory metadata bottom-up (children were added after creation).
         if !progress.is_cancelled() {
-            for (i, e) in plan.entries.iter().enumerate().rev() {
-                if matches!(e.action, Action::CreateDir) {
-                    let notes = apply_meta(&ctx, e);
-                    let mut g = outcomes[i].lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(o) = g.as_mut() {
+            for &i in dirs.iter().rev() {
+                let i = i as usize;
+                let e = match plan.entry(i) {
+                    Ok(e) => e,
+                    Err(err) => {
+                        store_abort(&err);
+                        break;
+                    }
+                };
+                let notes = apply_meta(&ctx, &e);
+                if notes.is_empty() {
+                    continue;
+                }
+                let mut g = lock();
+                let mut o = outcome(&e, OutcomeStatus::Ok);
+                match g.fill(i, &mut o) {
+                    Ok(true) => {
                         o.notes.extend(notes);
+                        if let Err(err) = g.set(i, &o) {
+                            drop(g);
+                            ctx.abort(format!("cannot record the transfer outcome: {err}"));
+                            break;
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        drop(g);
+                        ctx.abort(format!("cannot read the transfer outcome back: {err}"));
+                        break;
                     }
                 }
             }
@@ -728,20 +808,11 @@ pub fn execute(
     }
 
     // Report.
-    let mut entries = Vec::with_capacity(n);
-    for (i, e) in plan.entries.iter().enumerate() {
-        let o = outcomes[i].lock().unwrap_or_else(|e| e.into_inner()).take();
-        entries.push(o.unwrap_or_else(|| {
-            let st = match (&status_override, &e.action) {
-                (_, Action::Skip { .. }) => OutcomeStatus::Skipped,
-                _ => OutcomeStatus::NotAttempted,
-            };
-            outcome(e, st)
-        }));
-    }
-    let count = |s: OutcomeStatus| entries.iter().filter(|o| o.status == s).count() as u64;
-    let failed = count(OutcomeStatus::Failed);
-    let integ = count(OutcomeStatus::IntegrityFailed);
+    let outcomes = outcomes.into_inner().unwrap_or_else(|e| e.into_inner());
+    let entries = ReportEntries::new(plan.clone(), outcomes);
+    let failed = entries.count(OutcomeStatus::Failed);
+    let integ = entries.count(OutcomeStatus::IntegrityFailed);
+    let skipped = entries.count(OutcomeStatus::Skipped);
     let abort = ctx
         .abort_reason
         .lock()
@@ -788,7 +859,7 @@ pub fn execute(
             dirs: plan.dirs,
             symlinks: plan.symlinks,
             hard_links: plan.hard_links,
-            skipped: count(OutcomeStatus::Skipped),
+            skipped,
             failed,
             integrity_failures: integ,
             bytes_planned: plan.bytes_total,
@@ -883,66 +954,110 @@ fn run_file_with(ctx: &Ctx, e: &PlanEntry, mut o: EntryOutcome) -> EntryOutcome 
     o
 }
 
+/// Streams the sidecar manifest (same JSON layout as [`Sidecar`]) without
+/// building the entry list in memory.
+struct SidecarSer<'a> {
+    sc: &'a Sidecar,
+    plan: &'a Plan,
+    root: &'a VPath,
+}
+
+/// Serializes the `entries` array of the sidecar from the plan store.
+struct SidecarEntriesSer<'a>(&'a SidecarSer<'a>);
+
+impl SidecarSer<'_> {
+    fn rel(&self, i: usize) -> Result<String, FsError> {
+        Ok(self
+            .plan
+            .entry(i)?
+            .dest
+            .strip_prefix(self.root)
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    fn entry(&self, i: usize, e: PlanEntry) -> Result<SidecarEntry, FsError> {
+        let hard_link_of = match e.action {
+            Action::HardLink { of } => Some(self.rel(of)?),
+            _ => match e
+                .md
+                .file_id
+                .filter(|_| e.md.nlink.unwrap_or(1) > 1)
+                .and_then(|fid| self.plan.first_link(fid))
+                .filter(|&p| p != i)
+            {
+                Some(p) => Some(self.rel(p)?),
+                None => None,
+            },
+        };
+        let rel = e
+            .dest
+            .strip_prefix(self.root)
+            .unwrap_or_else(|| e.dest.clone());
+        Ok(SidecarEntry {
+            dest_path: rel.to_string(),
+            source_path_hex: hex(&e.src.to_bytes()),
+            source_path: e.src.to_string(),
+            file_type: e.md.file_type,
+            symlink_target_hex: e.link_target.as_ref().map(|t| hex(t)),
+            hard_link_of,
+            not_created: matches!(e.action, Action::Skip { .. }),
+            metadata: e.md,
+            xattrs: e.xattrs,
+            issues: e.issues,
+        })
+    }
+}
+
+impl serde::Serialize for SidecarEntriesSer<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error, SerializeSeq};
+        let mut seq = s.serialize_seq(None)?;
+        for (i, e) in self.0.plan.entries().enumerate() {
+            let e = e.map_err(S::Error::custom)?;
+            if matches!(e.action, Action::Error { .. }) {
+                continue;
+            }
+            seq.serialize_element(&self.0.entry(i, e).map_err(S::Error::custom)?)?;
+        }
+        seq.end()
+    }
+}
+
+impl serde::Serialize for SidecarSer<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let sc = self.sc;
+        let mut st = s.serialize_struct("Sidecar", 7)?;
+        st.serialize_field("format", &sc.format)?;
+        st.serialize_field("version", &sc.version)?;
+        st.serialize_field("created", &sc.created)?;
+        st.serialize_field("source", &sc.source)?;
+        st.serialize_field("source_filesystem", &sc.source_filesystem)?;
+        st.serialize_field("destination_filesystem", &sc.destination_filesystem)?;
+        st.serialize_field("entries", &SidecarEntriesSer(self))?;
+        st.end()
+    }
+}
+
 fn write_sidecar(
     writer: &dyn FilesystemWriter,
     plan: &Plan,
     labels: &Labels,
     id: Option<&str>,
 ) -> Result<String, FsError> {
-    let root = plan
-        .entries
-        .first()
-        .map(|e| e.dest.clone())
-        .unwrap_or_default();
-    let mut sc = Sidecar::new(
+    let first = if plan.is_empty() {
+        None
+    } else {
+        Some(plan.entry(0)?)
+    };
+    let root = first.as_ref().map(|e| e.dest.clone()).unwrap_or_default();
+    let sc = Sidecar::new(
         labels.source.clone(),
         labels.source_fs.clone(),
         labels.destination_fs.clone(),
     );
-    for e in &plan.entries {
-        if matches!(e.action, Action::Error { .. }) {
-            continue;
-        }
-        let rel = e.dest.strip_prefix(&root).unwrap_or_else(|| e.dest.clone());
-        sc.entries.push(SidecarEntry {
-            dest_path: rel.to_string(),
-            source_path_hex: hex(&e.src.to_bytes()),
-            source_path: e.src.to_string(),
-            file_type: e.md.file_type,
-            metadata: e.md.clone(),
-            xattrs: e.xattrs.clone(),
-            symlink_target_hex: e.link_target.as_ref().map(|t| hex(t)),
-            hard_link_of: match e.action {
-                Action::HardLink { of } => Some(
-                    plan.entries[of]
-                        .dest
-                        .strip_prefix(&root)
-                        .unwrap_or_default()
-                        .to_string(),
-                ),
-                _ => e.md.file_id.and_then(|fid| {
-                    plan.entries
-                        .iter()
-                        .position(|x| {
-                            x.md.file_id == Some(fid)
-                                && x.md.file_type == FileType::Regular
-                                && e.md.nlink.unwrap_or(1) > 1
-                        })
-                        .filter(|&p| plan.entries[p].src != e.src)
-                        .map(|p| {
-                            plan.entries[p]
-                                .dest
-                                .strip_prefix(&root)
-                                .unwrap_or_default()
-                                .to_string()
-                        })
-                }),
-            },
-            not_created: matches!(e.action, Action::Skip { .. }),
-            issues: e.issues.clone(),
-        });
-    }
-    let dir = if root.is_root() || plan.entries.first().is_some_and(|e| e.md.is_dir()) {
+    let dir = if root.is_root() || first.as_ref().is_some_and(|e| e.md.is_dir()) {
         root.clone()
     } else {
         root.parent().unwrap_or_default()
@@ -961,9 +1076,20 @@ fn write_sidecar(
             ..Default::default()
         },
     )?;
-    let data = serde_json::to_vec_pretty(&sc).map_err(|e| FsError::io("sidecar", e.into()))?;
-    sink.write_all(&data)
-        .map_err(|e| FsError::io("sidecar", e))?;
+    let body = SidecarSer {
+        sc: &sc,
+        plan,
+        root: &root,
+    };
+    let written = (|| -> std::io::Result<()> {
+        let mut w = std::io::BufWriter::with_capacity(1 << 20, &mut sink);
+        serde_json::to_writer_pretty(&mut w, &body)?;
+        w.flush()
+    })();
+    if let Err(e) = written {
+        sink.abort();
+        return Err(FsError::io("sidecar", e));
+    }
     sink.commit()?;
     Ok(path.to_string())
 }
