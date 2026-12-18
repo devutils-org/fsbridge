@@ -69,7 +69,9 @@ jobs:
       - if: contains(matrix.lab, 'fsbridge-apfs')
         run: scripts/fetch-apfs-fixtures.sh --oracle
       - run: cargo test --release ${{ matrix.lab }}
-        env: { FSBRIDGE_REQUIRE_FIXTURES: "1" }
+        # The btrfs kernel cross-check would auto-load the btrfs module on the
+        # runner: the lab refuses that by design, so CI skips that step only.
+        env: { FSBRIDGE_REQUIRE_FIXTURES: "1", FSBRIDGE_BTRFS_NO_KERNEL: "1" }
 
   test-other-os:
     strategy:
