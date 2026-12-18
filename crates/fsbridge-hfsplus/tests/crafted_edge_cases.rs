@@ -116,13 +116,26 @@ fn decmpfs_reads_only_its_attribute() {
         .position(|r| r.kind() == 2 && r.cnid() == 19)
         .unwrap();
     cat[i].data[32 + 9] |= 0x20; // bsd.ownerFlags |= UF_COMPRESSED
-    img.write_tree(CATALOG, cat);
-    let fs = open_mem(img.d).unwrap();
+    img.write_tree(CATALOG, cat.clone());
+    let fs = open_mem(img.d.clone()).unwrap();
     assert_eq!(fs.metadata(19).unwrap().size, 12345);
+    // The data fork of this file is not empty: ambiguous, refused.
     let e = fs.read_at(19, 0, &mut [0u8; 8]).unwrap_err();
-    assert!(e.to_string().contains("decmpfs type 3"), "{e}");
+    assert!(
+        matches!(&e, FsError::Unsupported(m) if m.contains("data fork is not empty")),
+        "{e}"
+    );
     // xattrs() still refuses the oversized attribute, loudly.
     assert!(matches!(fs.xattrs(19), Err(FsError::Unsupported(_))));
+    // With an empty data fork, the bogus zlib payload is reported corrupt.
+    cat[i].data[88..168].fill(0);
+    img.write_tree(CATALOG, cat);
+    let fs = open_mem(img.d).unwrap();
+    let e = fs.read_at(19, 0, &mut [0u8; 8]).unwrap_err();
+    assert!(
+        matches!(&e, FsError::Corrupt(m) if m.contains("zlib")),
+        "{e}"
+    );
 }
 
 /// Directory walk with a global "visited directory node" set, like the

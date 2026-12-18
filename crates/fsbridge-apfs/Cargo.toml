@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 fsbridge-block.workspace = true
 fsbridge-core.workspace = true
+fsbridge-decmpfs.workspace = true
 
 [dev-dependencies]
 fsbridge-partition.workspace = true

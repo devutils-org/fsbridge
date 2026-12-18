@@ -26,7 +26,13 @@
 //!   `user.*` names (`user.com.apple.ResourceFork`, ...). Per call, values
 //!   are capped (64 MiB each, [`MAX_XATTRS_TOTAL`] in all) and fork-data
 //!   values sharing allocation blocks are refused.
-//! * decmpfs (HFS+ transparent compression) is refused with `Unsupported`.
+//! * decmpfs (HFS+ transparent compression, `UF_COMPRESSED`): the
+//!   `com.apple.decmpfs` attribute and, for the chunked types, the resource
+//!   fork are decoded by `fsbridge-decmpfs` (zlib, LZVN, LZFSE, stored); the
+//!   file reports its uncompressed size and both stay hidden from
+//!   `xattrs()`, as macOS hides them for a compressed file. Types not
+//!   decoded (sparse, LZBITMAP, unknown), compressed files whose data fork
+//!   is not empty and compressed symlinks are refused with `Unsupported`.
 //! * The journal is never replayed; a non-empty journal is reported.
 
 #![forbid(unsafe_code)]
@@ -48,6 +54,7 @@ use fsbridge_core::{
     Capabilities, CaseSensitivity, DirEntry, FileType, FilesystemReader, FsError, FsName, Metadata,
     NodeId, Result, Support, VolumeInfo, Xattr,
 };
+use fsbridge_decmpfs::{Decmpfs, ResourceFork};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -67,7 +74,9 @@ const MAX_SYMLINK: u64 = 64 << 10;
 const CACHE_MAX: usize = 1 << 18;
 
 const PRIV_FILES: &str = "\0\0\0\0HFS+ Private Data";
-const DECMPFS: &str = "com.apple.decmpfs";
+const DECMPFS: &str = fsbridge_decmpfs::DECMPFS_XATTR;
+/// Opened compressed files kept (chunk tables, last chunk).
+const DECMPFS_CACHE_MAX: usize = 256;
 const PRIV_DIRS: &str = ".HFS+ Private Directory Data\r";
 
 fn corrupt(m: impl Into<String>) -> FsError {
@@ -96,6 +105,31 @@ pub struct HfsPlusFs {
     forks: Mutex<HashMap<(u32, u8), Arc<Mapped>>>,
     xattr_budget: u64,
     views: Mutex<Views>,
+    decmpfs: Mutex<HashMap<u32, Arc<Compressed>>>,
+}
+
+/// A compressed file opened for reading, with its mapped resource fork.
+struct Compressed {
+    file: Decmpfs,
+    rsrc: Option<Arc<Mapped>>,
+}
+
+/// A mapped resource fork seen by the decmpfs decoder.
+struct RsrcFork<'a> {
+    vol: &'a Vol,
+    m: &'a Mapped,
+}
+
+impl ResourceFork for RsrcFork<'_> {
+    fn len(&self) -> u64 {
+        self.m.logical_size
+    }
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        if self.vol.read(self.m, offset, buf)? != buf.len() {
+            return Err(corrupt("read past the end of a resource fork"));
+        }
+        Ok(())
+    }
 }
 
 /// First node id of the directory views created for directory hard links.
@@ -173,6 +207,7 @@ impl HfsPlusFs {
             forks: Mutex::new(HashMap::new()),
             xattr_budget: MAX_XATTRS_TOTAL,
             views: Mutex::new(Views::default()),
+            decmpfs: Mutex::new(HashMap::new()),
             hdr,
         };
         let cat_map = fs.map_fork(CNID_CATALOG, FORK_DATA, &fs.hdr.catalog_file.clone())?;
@@ -824,33 +859,68 @@ impl HfsPlusFs {
         Ok(out)
     }
 
-    /// decmpfs header of a compressed file: `(type, uncompressed size)`.
-    /// Only the `com.apple.decmpfs` attribute is read.
-    fn decmpfs(&self, r: &Record) -> Result<Option<(u32, u64)>> {
-        if !r.compressed() {
-            return Ok(None);
-        }
+    /// The `com.apple.decmpfs` attribute of a file, if any.
+    fn decmpfs_xattr(&self, r: &Record) -> Result<Option<Vec<u8>>> {
         let key = utf16(DECMPFS);
         let mut budget = MAX_XATTR;
-        for (_, v) in self.attributes(r.cnid, &|n| n == key.as_slice(), &mut budget)? {
-            if v.len() >= 16 && &v[0..4] == b"fpmc" {
-                let t = u32::from_le_bytes([v[4], v[5], v[6], v[7]]);
-                let mut s = [0u8; 8];
-                s.copy_from_slice(&v[8..16]);
-                return Ok(Some((t, u64::from_le_bytes(s))));
-            }
+        Ok(self
+            .attributes(r.cnid, &|n| n == key.as_slice(), &mut budget)?
+            .into_iter()
+            .next()
+            .map(|x| x.1))
+    }
+
+    /// Open (or fetch from the cache) the compressed file `r`.
+    fn compressed(&self, r: &Record) -> Result<Arc<Compressed>> {
+        if let Some(c) = lock(&self.decmpfs).get(&r.cnid) {
+            return Ok(c.clone());
         }
-        Ok(Some((0, r.data.logical_size)))
+        if r.data.logical_size > 0 {
+            return Err(FsError::Unsupported(format!(
+                "CNID {} is flagged compressed (decmpfs) but its data fork is not empty",
+                r.cnid
+            )));
+        }
+        let x = self.decmpfs_xattr(r)?.ok_or_else(|| {
+            corrupt(format!(
+                "CNID {} is flagged compressed but has no {DECMPFS} attribute",
+                r.cnid
+            ))
+        })?;
+        let rsrc = if r.rsrc.logical_size > 0 {
+            Some(self.fork(r.cnid, FORK_RSRC, &r.rsrc)?)
+        } else {
+            None
+        };
+        let file = {
+            let f = rsrc.as_deref().map(|m| RsrcFork { vol: &self.vol, m });
+            Decmpfs::open(&x, f.as_ref().map(|f| f as &dyn ResourceFork))
+                .map_err(|e| annotate(e, r.cnid))?
+        };
+        let c = Arc::new(Compressed { file, rsrc });
+        let mut g = lock(&self.decmpfs);
+        if g.len() >= DECMPFS_CACHE_MAX {
+            g.clear();
+        }
+        g.insert(r.cnid, c.clone());
+        Ok(c)
     }
 
     fn metadata_of(&self, r: &Record) -> Result<Metadata> {
         let ft = Self::file_type(r);
         let size = match ft {
             FileType::Directory => 0,
-            _ => match self.decmpfs(r)? {
-                Some((_, s)) => s,
+            // Without a decmpfs attribute the flag cannot be honoured (reads
+            // are refused); the size on disk is reported.
+            _ if r.compressed() => match self.decmpfs_xattr(r)? {
+                Some(x) => {
+                    fsbridge_decmpfs::Header::parse(&x)
+                        .map_err(|e| annotate(e, r.cnid))?
+                        .size
+                }
                 None => r.data.logical_size,
             },
+            _ => r.data.logical_size,
         };
         let mut md = Metadata::new(ft, size);
         if r.bsd.mode & 0xF000 != 0 {
@@ -887,6 +957,15 @@ impl HfsPlusFs {
         out[..14].copy_from_slice(&r.finder[..14]);
         out[24..26].copy_from_slice(&r.finder[24..26]);
         out
+    }
+}
+
+/// Name the file in a decmpfs error.
+fn annotate(e: FsError, cnid: u32) -> FsError {
+    match e {
+        FsError::Corrupt(m) => FsError::Corrupt(format!("hfsplus: CNID {cnid}: {m}")),
+        FsError::Unsupported(m) => FsError::Unsupported(format!("CNID {cnid}: {m}")),
+        e => e,
     }
 }
 
@@ -939,7 +1018,10 @@ pub fn hfsplus_capabilities() -> Capabilities {
              1 s timestamps; BSD flags not exposed",
         ),
         directory_listing: Support::Full,
-        file_reading: Support::partial("decmpfs-compressed files are refused"),
+        file_reading: Support::partial(
+            "decmpfs types 5, 13/14 (LZBITMAP) and unknown, compressed files with a non-empty \
+             data fork and compressed symlinks are refused",
+        ),
         random_access: Support::Full,
         symlinks: Support::Full,
         hard_links: Support::partial(
@@ -957,7 +1039,11 @@ pub fn hfsplus_capabilities() -> Capabilities {
         ),
         acl: Support::No,
         sparse_files: Support::NotApplicable,
-        compression: Support::No,
+        compression: Support::partial(
+            "decmpfs decompressed transparently: types 1, 3/4 (zlib), 7/8 (LZVN), 9/10 (stored, \
+             0xCC marker), 11/12 (LZFSE); types 5 (sparse), 13/14 (LZBITMAP) and unknown types \
+             refused; validated on crafted volumes only (no macOS-written compressed fixture)",
+        ),
         encryption: Support::NotApplicable,
         write: Support::No,
         posix_mode: true,
@@ -981,7 +1067,9 @@ pub fn hfsplus_capabilities() -> Capabilities {
         },
         notes: vec![
             "journal never replayed (warning when it holds transactions)".into(),
-            "decmpfs (transparent compression) refused: unsupported".into(),
+            "decmpfs (transparent compression) decoded; com.apple.decmpfs and the resource fork \
+             of a compressed file are hidden from the extended attributes, as on macOS"
+                .into(),
             "ACLs (com.apple.system.Security) only as a raw xattr, not translated".into(),
             "HFS standard volumes refused; HFS+ in an HFS wrapper or an Apple Partition Map is found"
                 .into(),
@@ -1093,10 +1181,13 @@ impl FilesystemReader for HfsPlusFs {
                 )))
             }
         }
-        if let Some((t, _)) = self.decmpfs(&r)? {
-            return Err(FsError::Unsupported(format!(
-                "HFS+ compressed file (decmpfs type {t}, node {node}): decompression not implemented"
-            )));
+        if r.compressed() {
+            let c = self.compressed(&r)?;
+            let f = c.rsrc.as_deref().map(|m| RsrcFork { vol: &self.vol, m });
+            return c
+                .file
+                .read_at(f.as_ref().map(|f| f as &dyn ResourceFork), offset, buf)
+                .map_err(|e| annotate(e, r.cnid));
         }
         let m = self.fork(r.cnid, FORK_DATA, &r.data)?;
         self.vol.read(&m, offset, buf)

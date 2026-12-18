@@ -265,6 +265,33 @@ impl Img {
         put32(&mut self.d, VH + 48, free);
     }
 
+    /// Allocate `n` contiguous free blocks; returns the first.
+    pub fn alloc_run(&mut self, n: u32) -> u32 {
+        let total = self.vh32(44);
+        let mut start = 1;
+        while start + n <= total {
+            match (start..start + n).find(|&b| !self.is_free(b)) {
+                Some(used) => start = used + 1,
+                None => {
+                    let m = self.bitmap();
+                    for x in start..start + n {
+                        self.d[m + (x / 8) as usize] |= 0x80 >> (x % 8);
+                    }
+                    let free = self.vh32(48) - n;
+                    put32(&mut self.d, VH + 48, free);
+                    return start;
+                }
+            }
+        }
+        panic!("no run of {n} free blocks");
+    }
+
+    /// Write `data` from block `b` on (any length).
+    pub fn write_at_block(&mut self, b: u32, data: &[u8]) {
+        let o = b as usize * self.bs;
+        self.d[o..o + data.len()].copy_from_slice(data);
+    }
+
     pub fn write_block(&mut self, b: u32, data: &[u8]) {
         let o = b as usize * self.bs;
         self.d[o..o + data.len()].copy_from_slice(data);
@@ -451,4 +478,109 @@ pub fn craft_dfvfs(src: Vec<u8>) -> Vec<u8> {
     }
     img.write_tree(CATALOG, cat);
     img.d
+}
+
+/// Inline attribute key (`HFSPlusAttrKey`).
+pub fn attr_key(cnid: u32, name: &str) -> Vec<u8> {
+    let u: Vec<u16> = name.encode_utf16().collect();
+    let mut k = vec![0u8; 14 + 2 * u.len()];
+    put16(&mut k, 0, (12 + 2 * u.len()) as u16);
+    put32(&mut k, 4, cnid);
+    put16(&mut k, 12, u.len() as u16);
+    for (i, c) in u.iter().enumerate() {
+        put16(&mut k, 14 + 2 * i, *c);
+    }
+    k
+}
+
+/// Inline attribute data (`HFSPlusAttrData`, kHFSPlusAttrInlineData),
+/// padded to an even length as macOS writes it (records are 2-byte aligned
+/// in a node; hfsfuse refuses a record at an odd offset).
+pub fn inline_attr(value: &[u8]) -> Vec<u8> {
+    let mut d = vec![0u8; 16];
+    put32(&mut d, 0, 0x10);
+    put32(&mut d, 12, value.len() as u32);
+    d.extend_from_slice(value);
+    if d.len() % 2 == 1 {
+        d.push(0);
+    }
+    d
+}
+
+/// Largest inline attribute value macOS writes with 8 KiB attribute nodes
+/// (`kHFSMaxAttrInlineSize`-like bound for this tree).
+pub const MAX_INLINE_ATTR: usize = 3802;
+
+/// A compressed file to add: name, `com.apple.decmpfs` value, resource
+/// fork (`None`: empty) and extra BSD owner flags.
+pub struct NewCompressed<'a> {
+    pub name: &'a str,
+    pub decmpfs: &'a [u8],
+    pub rsrc: Option<&'a [u8]>,
+    /// Data fork content (normally empty for a compressed file).
+    pub data: &'a [u8],
+}
+
+/// Add transparently compressed files (`UF_COMPRESSED`, decmpfs attribute,
+/// resource fork in one contiguous extent) to the folder `parent`, laid out
+/// as macOS does. Returns their CNIDs.
+pub fn add_compressed(img: &mut Img, parent: u32, files: &[NewCompressed]) -> Vec<u32> {
+    let bs = img.block_size();
+    let mut cat = img.records(CATALOG);
+    let mut attrs = img.records(ATTRIBUTES);
+    let mut ids = vec![];
+    for f in files {
+        assert!(
+            f.decmpfs.len() <= MAX_INLINE_ATTR,
+            "{}: decmpfs too large",
+            f.name
+        );
+        let cnid = img.next_cnid();
+        let mut d = vec![0u8; 248];
+        put16(&mut d, 0, 2); // kHFSPlusFileRecord
+        put16(&mut d, 2, 0x02 | 0x04); // thread exists, has attributes
+        put32(&mut d, 8, cnid);
+        for o in [12, 16, 20, 24] {
+            put32(&mut d, o, 0xD000_0000 + cnid);
+        }
+        d[32 + 9] = 0x20; // ownerFlags: UF_COMPRESSED
+        put16(&mut d, 32 + 10, 0o100644);
+        put32(&mut d, 32 + 12, 1); // link count
+        let mut fork = |data: &[u8], o: usize| {
+            if data.is_empty() {
+                return;
+            }
+            let n = data.len().div_ceil(bs) as u32;
+            let b = img.alloc_run(n);
+            img.write_at_block(b, data);
+            set_fork(&mut d, o, data.len() as u64, &[(b, n)]);
+        };
+        fork(f.data, 88);
+        if let Some(r) = f.rsrc {
+            fork(r, 168);
+        }
+        cat.push(Rec {
+            key: cat_key(parent, f.name),
+            data: d,
+        });
+        cat.push(Rec {
+            key: cat_key(cnid, ""),
+            data: thread(4, parent, f.name),
+        });
+        attrs.push(Rec {
+            key: attr_key(cnid, "com.apple.decmpfs"),
+            data: inline_attr(f.decmpfs),
+        });
+        ids.push(cnid);
+    }
+    let i = cat
+        .iter()
+        .position(|r| r.kind() == 1 && r.cnid() == parent)
+        .expect("parent folder");
+    let v = be32(&cat[i].data, 4) + files.len() as u32;
+    put32(&mut cat[i].data, 4, v);
+    img.bump_counts(files.len() as u32, 0);
+    img.write_tree(CATALOG, cat);
+    img.write_tree(ATTRIBUTES, attrs);
+    ids
 }
