@@ -161,7 +161,7 @@ contre-vérifié :
 | btrfs-progs : `mkfs --rootdir` sous musl ignore tout au-delà de 32 niveaux | issue kdave/btrfs-progs#1251 |
 | crate `ntfs` : paniques sur structures hostiles | déjà corrigé par la PR #42 (non fusionnée) : commentaire de confirmation |
 | crate `ntfs` : `initialized_size` ignoré | nouveau ; courriel privé au mainteneur avec correctif (à envoyer par le propriétaire) |
-| xfsprogs : `xfs_db rdump` écrit en zéros les xattrs distantes | nouveau ; correctif pour linux-xfs (à envoyer par le propriétaire) |
+| xfsprogs : `xfs_db rdump` écrit en zéros les xattrs distantes | nouveau ; correctif envoyé sur linux-xfs le 2026-12-18 par le propriétaire |
 | ntfs-3g : écriture compressée | déjà signalé (#242), corrigé en 2026.12.17 : rien à envoyer |
 
 ## 7. Respect des contraintes

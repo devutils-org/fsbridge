@@ -85,7 +85,7 @@ else
   }
   if [ "$KV" = yes ]; then
     for off in 0 120 -330; do
-      mnt fat.img vfat "ro,time_offset=$off"
+      mnt fat.img vfat "ro,iocharset=ascii,time_offset=$off"
       [ "$off" = 0 ] && look fat.img
       times fat.img "$off"; umnt
     done
