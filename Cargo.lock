@@ -559,6 +559,8 @@ dependencies = [
  "fsbridge-probe",
  "fsbridge-xfs",
  "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
 ]
 

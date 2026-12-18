@@ -76,6 +76,11 @@ représentent chacun des centaines de cas.
 | macOS | **testé en natif** par la CI (`macos-latest`) : suite complète au vert ; montage macFUSE non testé |
 | Linux aarch64 (gnu), x86_64 (musl) | construits, non exécutés (sauf musl x86_64 dans les conteneurs du labo) |
 
+**Disque réel** (SSD USB du propriétaire, lecture seule) : APFS écrit par macOS
+(554 802 entrées, contre libfsapfs), FAT32 (617), ext4 (33, 110 Go) et Btrfs
+(738 977 entrées, 150 Go, contre le pilote du noyau) : **0 écart** sur le
+contenu (SHA-256) et les métadonnées comparables.
+
 ## 3. Ce qui ne fonctionne pas ou partiellement
 
 - **APFS** (P1) : lecture des volumes non chiffrés ; decmpfs validé sur

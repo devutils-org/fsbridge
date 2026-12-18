@@ -105,6 +105,15 @@ bon octet avec hachages corrects.
   symboliques (FSBridge donne la longueur de la cible, comme `lstat` sous
   macOS ; libfsapfs donne 0). Aucun lien physique sur ce volume. Outil :
   exemple `apfs-manifest` ; aucun contenu du disque n'est versionné.
+- **Volumes réels du même SSD** (lecture seule, 2026-12-19) contre le pilote
+  du noyau Linux (loop en lecture seule `losetup -r`, montage `ro` sans rejeu
+  du journal ; `scripts/real-disk-oracle.sh` + exemple `fs-manifest`) :
+  FAT32 : 617 entrées, 258 MiB, 0 écart (hors permissions, que FAT ne stocke
+  pas : FSBridge n'en invente pas, le noyau affiche 0755) ; ext4 : 33 entrées,
+  110 Go, 0 écart ; Btrfs (installation Linux, sous-volumes imbriqués) :
+  738 977 entrées (613 517 fichiers dont 44 069 liens physiques, 50 303 liens
+  symboliques, 22 fichiers spéciaux), 150 Go hachés, 0 écart sur chemins,
+  types, tailles, permissions, dates, SHA-256 et cibles de liens.
 - HFS+ : 6 303 entrées comparées à des lecteurs indépendants, 0 écart
   (hybride xorriso : 3 145 entrées = hfsfuse ; images dfvfs et APM). Les
   écarts avec la **source** viennent de l'outil d'écriture (xorriso renomme
