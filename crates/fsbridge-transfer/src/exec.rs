@@ -8,7 +8,7 @@ use crate::report::{
     TransferStatus,
 };
 use crate::store::RecordLog;
-use crate::{Journal, Progress, TransferOptions};
+use crate::{FastCopy, Journal, Progress, TransferOptions};
 use fsbridge_core::{
     FileSink, FileType, FilesystemReader, FilesystemWriter, FsError, ReaderExt, VPath, WriteOptions,
 };
@@ -16,7 +16,7 @@ use fsbridge_integrity::{Hasher, VerifyLevel};
 use fsbridge_metadata::sidecar::{hex, Sidecar, SidecarEntry, SIDECAR_DIR};
 use fsbridge_metadata::{xattr_applicable, ApplyContext, Policy};
 use std::io::Write;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -41,6 +41,16 @@ struct Ctx<'a> {
     dest_posix: bool,
     consecutive_dev_errors: AtomicU32,
     abort_reason: Mutex<Option<String>>,
+    /// Files committed per copy path (only reported with `--fast-copy`).
+    by_path: [AtomicU64; 3],
+}
+
+/// How a file's data reached the destination.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CopyPath {
+    Stream = 0,
+    Kernel = 1,
+    Clone = 2,
 }
 
 enum CopyErr {
@@ -202,13 +212,15 @@ fn copy_file(
         .writer
         .create_file(&e.dest, &wopts)
         .map_err(CopyErr::Failed)?;
-    let res = copy_into(ctx, e, sink.as_mut(), checkpoint);
+    let mut path = CopyPath::Stream;
+    let res = copy_into(ctx, e, sink.as_mut(), checkpoint, &mut path);
     match res {
         Ok((n, hash, notes)) => {
             sink.commit().map_err(|err| match err.code() {
                 "no_space" => CopyErr::Fatal(err, "destination is full".into()),
                 _ => CopyErr::Failed(err),
             })?;
+            ctx.by_path[path as usize].fetch_add(1, Ordering::Relaxed);
             Ok((n, hash, notes))
         }
         Err(CopyErr::Fatal(err, why)) => {
@@ -232,6 +244,7 @@ fn copy_into(
     e: &PlanEntry,
     sink: &mut dyn FileSink,
     checkpoint: u64,
+    path: &mut CopyPath,
 ) -> Result<(u64, Option<String>, Vec<String>), CopyErr> {
     let mut notes = Vec::new();
     let size = e.md.size;
@@ -268,6 +281,27 @@ fn copy_into(
         None
     };
     let segs = segments(ranges, size);
+    // Opt-in kernel-side copy (host source, fresh file only: a resumed
+    // file keeps the streaming path that re-validates its prefix).
+    // Files without data (empty, all holes) have nothing to offload.
+    let has_data = segs.iter().any(|s| s.2 && s.1 > 0);
+    if resume_from == 0 && has_data && !ctx.opts.fast_copy.is_never() {
+        if let Some(src) = ctx.reader.host_file(e.node) {
+            match kernel_copy(ctx, e, sink, &src, &segs)? {
+                Fast::Done(how, note) => {
+                    *path = how;
+                    notes.extend(note);
+                    let src_hash = verify_dest(ctx, e, sink, want_hash)?;
+                    return Ok((size, src_hash, notes));
+                }
+                Fast::Fallback(why) => {
+                    notes.push(why);
+                    sink.truncate_to(0)
+                        .map_err(|x| ctx.classify_write(x, "truncate"))?;
+                }
+            }
+        }
+    }
     let mut written_to = resume_from; // logical position of the sink cursor
     let mut last_checkpoint = resume_from;
     // Files whose data fits in one chunk are read inline (no reader
@@ -376,42 +410,231 @@ fn copy_into(
             )));
         }
     }
-    // Fast: size check through read-back length; Verified/Strict: hash compare.
     let src_hash = hasher.map(|h| h.finalize_hex());
-    match ctx.opts.verify {
-        VerifyLevel::Fast => {
-            let mut rb = sink
-                .read_back(false)
-                .map_err(|x| ctx.classify_write(x, "read back"))?;
-            let n = std::io::copy(&mut rb, &mut std::io::sink())
-                .map_err(|x| ctx.classify_write(x, "read back"))?;
-            if n != size {
-                return Err(CopyErr::Integrity(format!(
-                    "destination size {n} != source size {size}"
-                )));
-            }
-        }
-        VerifyLevel::Verified | VerifyLevel::Strict => {
-            let cold = ctx.opts.verify == VerifyLevel::Strict;
-            let mut rb = sink
-                .read_back(cold)
-                .map_err(|x| ctx.classify_write(x, "read back"))?;
-            let (dh, n) = fsbridge_integrity::hash_reader(ctx.opts.hash, &mut rb)
-                .map_err(|x| ctx.classify_write(x, "read back"))?;
-            if n != size {
-                return Err(CopyErr::Integrity(format!(
-                    "destination size {n} != source size {size}"
-                )));
-            }
-            if Some(&dh) != src_hash.as_ref() {
-                return Err(CopyErr::Integrity(format!(
-                    "content hash mismatch: source {} destination {dh}",
-                    src_hash.as_deref().unwrap_or("?")
-                )));
-            }
+    check_dest(ctx, sink, size, src_hash.as_deref())?;
+    Ok((size, src_hash, notes))
+}
+
+/// Post-copy check. Fast: size through the read-back length;
+/// Verified/Strict: size and hash of the read-back against `src_hash`.
+fn check_dest(
+    ctx: &Ctx,
+    sink: &mut dyn FileSink,
+    size: u64,
+    src_hash: Option<&str>,
+) -> Result<(), CopyErr> {
+    let (n, dh) = dest_digest(ctx, sink)?;
+    if n != size {
+        return Err(CopyErr::Integrity(format!(
+            "destination size {n} != source size {size}"
+        )));
+    }
+    if let Some(dh) = dh {
+        if Some(dh.as_str()) != src_hash {
+            return Err(CopyErr::Integrity(format!(
+                "content hash mismatch: source {} destination {dh}",
+                src_hash.unwrap_or("?")
+            )));
         }
     }
-    Ok((size, src_hash, notes))
+    Ok(())
+}
+
+/// Read the destination back: (length, hash unless `fast`). `strict`
+/// asks the sink for a cold read (fsync + cache eviction).
+fn dest_digest(ctx: &Ctx, sink: &mut dyn FileSink) -> Result<(u64, Option<String>), CopyErr> {
+    let level = ctx.opts.verify;
+    let mut rb = sink
+        .read_back(level == VerifyLevel::Strict)
+        .map_err(|x| ctx.classify_write(x, "read back"))?;
+    if level == VerifyLevel::Fast {
+        let n = std::io::copy(&mut rb, &mut std::io::sink())
+            .map_err(|x| ctx.classify_write(x, "read back"))?;
+        return Ok((n, None));
+    }
+    let (dh, n) = fsbridge_integrity::hash_reader(ctx.opts.hash, &mut rb)
+        .map_err(|x| ctx.classify_write(x, "read back"))?;
+    Ok((n, Some(dh)))
+}
+
+/// Result of a kernel-side copy attempt.
+enum Fast {
+    /// Data is in the sink; verification still to do.
+    Done(CopyPath, Option<String>),
+    /// The kernel refused (reason); the sink must be reset and streamed.
+    Fallback(String),
+}
+
+/// Kernel-side copy of `src` into `sink` (ADR 0011). Refusals of the kind
+/// "not possible here" (EXDEV, EOPNOTSUPP, EINVAL, ...) become
+/// [`Fast::Fallback`]; real I/O errors fail the file as write errors.
+fn kernel_copy(
+    ctx: &Ctx,
+    e: &PlanEntry,
+    sink: &mut dyn FileSink,
+    src: &std::fs::File,
+    segs: &[(u64, u64, bool)],
+) -> Result<Fast, CopyErr> {
+    let size = e.md.size;
+    let unsupported = |x: &std::io::Error| x.kind() == std::io::ErrorKind::Unsupported;
+    match ctx.opts.fast_copy {
+        FastCopy::Never => Ok(Fast::Fallback("fast copy disabled".into())),
+        FastCopy::Reflink => match sink.clone_file_from(src, size) {
+            Ok(how) => {
+                ctx.progress.bytes_done.fetch_add(size, Ordering::Relaxed);
+                Ok(Fast::Done(
+                    CopyPath::Clone,
+                    Some(format!(
+                        "data cloned ({how}): shares its extents with the source"
+                    )),
+                ))
+            }
+            Err(x) if unsupported(&x) => Ok(Fast::Fallback(format!(
+                "reflink unavailable ({x}): copied by FSBridge"
+            ))),
+            Err(x) => Err(ctx.classify_write(x, &format!("clone {}", e.dest))),
+        },
+        FastCopy::Auto => {
+            // Bounded steps: cancellation, progress, rate limit, checkpoints.
+            let step: u64 = if ctx.rate.is_some() {
+                ctx.opts.chunk_size as u64
+            } else {
+                64 << 20
+            };
+            let mut counted = 0u64;
+            let mut last_checkpoint = 0u64;
+            let undo = |counted: u64| {
+                ctx.progress
+                    .bytes_done
+                    .fetch_sub(counted, Ordering::Relaxed);
+            };
+            for &(off, len, data) in segs {
+                if !data {
+                    continue;
+                }
+                let mut pos = off;
+                while pos < off + len {
+                    if ctx.progress.is_cancelled() {
+                        return Err(CopyErr::Failed(FsError::Cancelled));
+                    }
+                    let want = step.min(off + len - pos);
+                    if let Some(rl) = &ctx.rate {
+                        rl.acquire(want as usize);
+                    }
+                    match sink.copy_range_from(src, pos, want) {
+                        Ok(0) => {
+                            undo(counted);
+                            return Ok(Fast::Fallback(format!(
+                                "copy_file_range stopped at byte {pos} of {size}: copied by FSBridge"
+                            )));
+                        }
+                        Ok(n) => {
+                            pos += n;
+                            counted += n;
+                            ctx.progress.bytes_done.fetch_add(n, Ordering::Relaxed);
+                        }
+                        Err(x) if unsupported(&x) => {
+                            undo(counted);
+                            return Ok(Fast::Fallback(format!(
+                                "kernel copy unavailable ({x}): copied by FSBridge"
+                            )));
+                        }
+                        Err(x) => return Err(ctx.classify_write(x, &format!("copy {}", e.dest))),
+                    }
+                    if let Some(j) = ctx.journal {
+                        if pos - last_checkpoint >= ctx.opts.checkpoint_bytes
+                            && sink.checkpoint().is_ok()
+                        {
+                            j.record(&JournalRecord::Checkpoint {
+                                dest: e.dest.to_string(),
+                                key: jkey(&e.dest),
+                                offset: pos,
+                            });
+                            last_checkpoint = pos;
+                        }
+                    }
+                }
+            }
+            // Holes (and the final length, trailing hole included).
+            sink.truncate_to(size)
+                .map_err(|x| ctx.classify_write(x, "set length"))?;
+            ctx.progress
+                .bytes_done
+                .fetch_add(size - counted, Ordering::Relaxed);
+            Ok(Fast::Done(CopyPath::Kernel, None))
+        }
+    }
+}
+
+/// Verification after a kernel-side copy. The data never went through
+/// FSBridge, so at `verified`/`strict` the source is read and hashed here
+/// (in parallel with the destination read-back) and both are compared:
+/// the same guarantee as the streaming path. At `fast`, only the size is
+/// checked and no hash is recorded, as for the streaming path.
+fn verify_dest(
+    ctx: &Ctx,
+    e: &PlanEntry,
+    sink: &mut dyn FileSink,
+    want_hash: bool,
+) -> Result<Option<String>, CopyErr> {
+    let size = e.md.size;
+    if !want_hash {
+        check_dest(ctx, sink, size, None)?;
+        return Ok(None);
+    }
+    let (src, dest) = std::thread::scope(|s| {
+        let h = s.spawn(|| hash_source(ctx, e));
+        let d = dest_digest(ctx, sink);
+        (h.join(), d)
+    });
+    let src_hash = match src {
+        Ok(r) => r?,
+        Err(_) => {
+            return Err(CopyErr::Failed(FsError::corrupt(
+                "source hashing thread panicked",
+            )))
+        }
+    };
+    let (n, dh) = dest?;
+    if n != size {
+        return Err(CopyErr::Integrity(format!(
+            "destination size {n} != source size {size}"
+        )));
+    }
+    if dh.as_deref() != Some(src_hash.as_str()) {
+        return Err(CopyErr::Integrity(format!(
+            "content hash mismatch: source {src_hash} destination {}",
+            dh.as_deref().unwrap_or("?")
+        )));
+    }
+    Ok(Some(src_hash))
+}
+
+/// Hash `[0, size)` of the source through the reader.
+fn hash_source(ctx: &Ctx, e: &PlanEntry) -> Result<String, CopyErr> {
+    let mut h = Hasher::new(ctx.opts.hash);
+    let mut buf = vec![0u8; ctx.opts.chunk_size.clamp(4096, 1 << 20)];
+    let mut pos = 0u64;
+    while pos < e.md.size {
+        if ctx.progress.is_cancelled() {
+            return Err(CopyErr::Failed(FsError::Cancelled));
+        }
+        let n = buf.len().min((e.md.size - pos) as usize);
+        match ctx.reader.read_at(e.node, pos, &mut buf[..n]) {
+            Ok(0) => {
+                return Err(CopyErr::Failed(FsError::corrupt(format!(
+                    "unexpected end of file at {pos} (declared size {})",
+                    e.md.size
+                ))))
+            }
+            Ok(k) => {
+                h.update(&buf[..k]);
+                pos += k as u64;
+            }
+            Err(err) => return Err(ctx.classify_read(err)),
+        }
+    }
+    Ok(h.finalize_hex())
 }
 
 fn apply_meta(ctx: &Ctx, e: &PlanEntry) -> Vec<String> {
@@ -547,6 +770,7 @@ pub fn execute(
         dest_posix: dcaps.posix_mode,
         consecutive_dev_errors: AtomicU32::new(0),
         abort_reason: Mutex::new(None),
+        by_path: Default::default(),
     };
     let n = plan.len();
     let outcomes = Mutex::new(Outcomes::new(
@@ -864,6 +1088,11 @@ pub fn execute(
             integrity_failures: integ,
             bytes_planned: plan.bytes_total,
             bytes_copied: copied,
+            fast_copy: (!opts.fast_copy.is_never()).then(|| crate::report::FastCopyTotals {
+                streamed: ctx.by_path[CopyPath::Stream as usize].load(Ordering::Relaxed),
+                kernel_copied: ctx.by_path[CopyPath::Kernel as usize].load(Ordering::Relaxed),
+                cloned: ctx.by_path[CopyPath::Clone as usize].load(Ordering::Relaxed),
+            }),
         },
         negotiation: plan.negotiation.clone(),
         blocking: plan.blocking.clone(),

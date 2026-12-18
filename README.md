@@ -30,7 +30,7 @@ $ fsbridge mount disque.img@2:/ /mnt/x                       # FUSE, ro,nosuid,n
 | Btrfs | ✅ un périphérique (SINGLE/DUP), zlib/lzo/zstd, sous-volumes | `btrfs restore`, `btrfs check` |
 | XFS | ✅ v4/v5, tous formats de répertoires et d'attributs ; ⚠️ temps réel refusé | `xfs_db rdump`, `xfs_repair -n`, `getfattr` |
 | ZFS, ReFS | ❌ détection seule | — |
-| Hôte (Linux) | lecture + écriture | tests de transfert |
+| Hôte (Linux) | lecture + écriture ; copie rapide optionnelle `--fast-copy auto\|reflink` (ADR 0011) | tests de transfert ; tmpfs/ext4/Btrfs contre `cp --reflink` |
 
 L'écriture **vers** un système de fichiers étranger n'est pas implémentée
 (choix de sécurité, ADR 0001). La matrice détaillée : `fsbridge

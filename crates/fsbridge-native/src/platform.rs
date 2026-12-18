@@ -531,3 +531,156 @@ pub fn drop_cache(f: &std::fs::File) {
 }
 #[cfg(not(target_os = "linux"))]
 pub fn drop_cache(_f: &std::fs::File) {}
+
+// ---------------------------------------------------------------------------
+// Kernel-side copies (opt-in `--fast-copy`, ADR 0011).
+//
+// Errors that only mean "this kernel / filesystem pair cannot do it" are
+// turned into `ErrorKind::Unsupported`, which the transfer engine treats as
+// "fall back to the ordinary streaming copy". Everything else (EIO, ENOSPC,
+// EFBIG, ...) is returned as is and fails the file like a write error.
+
+/// Errno values after which a kernel copy is retried as an ordinary copy:
+/// cross-device or cross-filesystem (EXDEV), operation not implemented by
+/// the filesystem or kernel (EOPNOTSUPP/ENOTSUP, ENOSYS, ENOTTY for an
+/// unknown ioctl), arguments the filesystem refuses (EINVAL: unaligned
+/// range, files with different btrfs checksum flags, special files...),
+/// and EPERM/EACCES from filesystems that refuse cloning (overlayfs,
+/// immutable or swap files) though they still accept writes.
+#[cfg(unix)]
+fn fast_copy_unsupported(what: &str, e: std::io::Error) -> std::io::Error {
+    let fallback = matches!(
+        e.raw_os_error(),
+        Some(libc::EXDEV)
+            | Some(libc::EOPNOTSUPP)
+            | Some(libc::ENOSYS)
+            | Some(libc::ENOTTY)
+            | Some(libc::EINVAL)
+            | Some(libc::EPERM)
+            | Some(libc::EACCES)
+    ) || e.raw_os_error() == Some(libc::ENOTSUP);
+    if fallback {
+        std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{what}: {e}"))
+    } else {
+        std::io::Error::new(e.kind(), format!("{what}: {e}"))
+    }
+}
+
+/// One `copy_file_range(2)` call: up to `len` bytes of `src` at `off` to the
+/// same offset of `dst`. Neither file cursor moves. Returns the bytes
+/// copied (0 at the end of `src`). Called through `syscall` so that it does
+/// not depend on the C library version (glibc < 2.27 has no wrapper).
+#[cfg(target_os = "linux")]
+pub fn copy_file_range(
+    src: &std::fs::File,
+    dst: &std::fs::File,
+    off: u64,
+    len: u64,
+) -> std::io::Result<u64> {
+    use std::os::fd::AsRawFd;
+    let start = i64::try_from(off)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::Unsupported, "offset too large"))?;
+    // Bounded per call so the caller can check cancellation and progress.
+    let len = len.min(1 << 30) as usize;
+    loop {
+        let mut off_in: i64 = start;
+        let mut off_out: i64 = start;
+        // SAFETY: both descriptors are open for the lifetime of the borrows;
+        // the offset pointers reference live, initialized i64 values that
+        // the kernel only reads and updates (loff_t is 64-bit on every
+        // Linux target); flags must be 0.
+        let r = unsafe {
+            libc::syscall(
+                libc::SYS_copy_file_range,
+                src.as_raw_fd(),
+                &mut off_in as *mut i64,
+                dst.as_raw_fd(),
+                &mut off_out as *mut i64,
+                len,
+                0u32,
+            )
+        };
+        if r >= 0 {
+            return Ok(r as u64);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(fast_copy_unsupported("copy_file_range", e));
+    }
+}
+#[cfg(not(target_os = "linux"))]
+pub fn copy_file_range(
+    _src: &std::fs::File,
+    _dst: &std::fs::File,
+    _off: u64,
+    _len: u64,
+) -> std::io::Result<u64> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "copy_file_range: not available on this platform",
+    ))
+}
+
+/// Linux `ioctl(dst, FICLONE, src)`: `dst` becomes a clone of the whole of
+/// `src` (shared extents, same size), replacing its previous content.
+#[cfg(target_os = "linux")]
+pub fn ficlone(src: &std::fs::File, dst: &std::fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    loop {
+        // SAFETY: FICLONE takes the source descriptor by value as its
+        // argument; both descriptors are open for the borrows' lifetime.
+        let r = unsafe { libc::ioctl(dst.as_raw_fd(), libc::FICLONE, src.as_raw_fd()) };
+        if r == 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(fast_copy_unsupported("FICLONE", e));
+    }
+}
+
+/// macOS `fclonefileat(src, AT_FDCWD, dst, CLONE_NOFOLLOW | CLONE_NOOWNERCOPY)`.
+/// `dst` must not exist. The clone also carries the source's mode, flags,
+/// extended attributes and ACL (clonefile(2)); the caller strips what the
+/// transfer plan does not ask for.
+#[cfg(target_os = "macos")]
+pub fn fclonefileat(src: &std::fs::File, dst: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    const CLONE_NOFOLLOW: u32 = 0x0001;
+    const CLONE_NOOWNERCOPY: u32 = 0x0002;
+    let c = cpath(dst).map_err(|e| std::io::Error::other(e.to_string()))?;
+    // SAFETY: valid descriptor and NUL-terminated path; no buffers involved.
+    let r = unsafe {
+        libc::fclonefileat(
+            src.as_raw_fd(),
+            libc::AT_FDCWD,
+            c.as_ptr(),
+            CLONE_NOFOLLOW | CLONE_NOOWNERCOPY,
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(fast_copy_unsupported(
+            "fclonefileat",
+            std::io::Error::last_os_error(),
+        ))
+    }
+}
+
+/// Remove one extended attribute (macOS: strip what a clone inherited).
+#[cfg(target_os = "macos")]
+pub fn remove_xattr(p: &Path, name: &str) -> std::io::Result<()> {
+    let c = cpath(p).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let n =
+        std::ffi::CString::new(name).map_err(|_| std::io::Error::other("xattr name with NUL"))?;
+    // SAFETY: valid NUL-terminated path and name.
+    if unsafe { libc::removexattr(c.as_ptr(), n.as_ptr(), libc::XATTR_NOFOLLOW) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}

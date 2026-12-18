@@ -54,7 +54,8 @@ jobs:
   lab-backends:
     # NTFS features, Btrfs, XFS, HFS+, APFS (incl. decmpfs) against independent oracles
     # (ntfs-3g/ntfsinfo, btrfs restore, xfs_db/getfattr, hfsfuse/TSK,
-    # libfsapfs) in throw-away Alpine containers.
+    # libfsapfs) in throw-away Alpine containers; host --fast-copy on
+    # tmpfs/ext4/Btrfs/XFS images against coreutils (cp --reflink, sha256sum).
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -65,6 +66,7 @@ jobs:
           - "-p fsbridge-xfs --test lab_xfs -- --ignored"
           - "-p fsbridge-hfsplus -- --include-ignored --skip fold_matches_reference_table"
           - "-p fsbridge-apfs -- --include-ignored"
+          - "-p fsbridge-cli --test lab_fastcopy -- --ignored --nocapture"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -72,6 +74,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - if: contains(matrix.lab, 'fsbridge-apfs')
         run: scripts/fetch-apfs-fixtures.sh --oracle
+      # The fast-copy lab mounts disposable images with the kernel's own
+      # drivers and never loads modules itself: preload them on this
+      # disposable runner so the Btrfs and XFS reflink rows run.
+      - if: contains(matrix.lab, 'lab_fastcopy')
+        run: sudo modprobe -a btrfs xfs && grep -wE 'btrfs|xfs' /proc/filesystems
       - run: cargo test --release ${{ matrix.lab }}
         # The btrfs kernel cross-check would auto-load the btrfs module on the
         # runner: the lab refuses that by design, so CI skips that step only.

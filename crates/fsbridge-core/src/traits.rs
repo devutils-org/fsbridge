@@ -51,6 +51,13 @@ pub trait FilesystemReader: Send + Sync {
     fn lookup_in(&self, dir: NodeId, name: &FsName) -> Result<Option<DirEntry>> {
         Ok(self.read_dir(dir)?.into_iter().find(|e| &e.name == name))
     }
+    /// Open host file handle of a regular file, for kernel-side copies
+    /// (`copy_file_range`, reflink; see ADR 0011). Only backends whose
+    /// nodes ARE host files return one; every image-backed reader keeps
+    /// the default `None`, so its data always goes through `read_at`.
+    fn host_file(&self, _node: NodeId) -> Option<std::sync::Arc<std::fs::File>> {
+        None
+    }
 }
 
 /// Maximum symlinks followed during resolution (same as Linux MAXSYMLINKS).
@@ -196,6 +203,42 @@ pub trait FileSink: Write + Send {
     /// commit). If `cold`, the implementation should fsync and try to evict
     /// the data from the OS page cache first so the read hits the device.
     fn read_back(&mut self, cold: bool) -> std::io::Result<Box<dyn std::io::Read + '_>>;
+    /// Kernel-side copy (`copy_file_range` on Linux) of `len` bytes of
+    /// `src` at offset `off` to the same offset of this file; returns the
+    /// bytes copied (0 = `src` ended early). The data never passes through
+    /// user space, so the caller must still hash it separately if it needs
+    /// a verified copy (ADR 0011). An error of kind
+    /// [`std::io::ErrorKind::Unsupported`] means "not possible here"
+    /// (cross-device, filesystem without support, unknown platform): the
+    /// caller falls back to an ordinary copy. Default: always unsupported.
+    fn copy_range_from(
+        &mut self,
+        _src: &std::fs::File,
+        _off: u64,
+        _len: u64,
+    ) -> std::io::Result<u64> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "kernel copy not supported by this destination",
+        ))
+    }
+    /// Replace the whole content of this (temporary) file with a clone of
+    /// `src` sharing its data extents (Linux `FICLONE`, macOS
+    /// `fclonefileat`). If the source has grown past `len` (the size the
+    /// plan saw), the clone is cut back to `len`, like a streaming copy of
+    /// `len` bytes; a shorter source is left short for verification to
+    /// catch. Returns the mechanism used. Same error convention as
+    /// [`FileSink::copy_range_from`]. Default: always unsupported.
+    fn clone_file_from(
+        &mut self,
+        _src: &std::fs::File,
+        _len: u64,
+    ) -> std::io::Result<&'static str> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "reflink not supported by this destination",
+        ))
+    }
 }
 
 /// Destination side of a transfer.
