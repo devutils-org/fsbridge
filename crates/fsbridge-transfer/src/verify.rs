@@ -207,6 +207,55 @@ impl VerifyIndex {
     }
 }
 
+/// Listing of the directory of the last verified source entry. Journal
+/// order follows plan order, so consecutive entries mostly share their
+/// parent: resolving through one cached listing costs one `read_dir` per
+/// directory instead of one per entry (readers without an indexed lookup
+/// scan the whole directory for each lookup). Memory: the widest directory.
+#[derive(Default)]
+struct DirCache {
+    /// Cached directory: its path and node.
+    parent: Option<(VPath, fsbridge_core::NodeId)>,
+    children: HashMap<Vec<u8>, fsbridge_core::NodeId>,
+}
+
+impl DirCache {
+    /// Same result as `reader.resolve(path, false)`.
+    fn resolve(
+        &mut self,
+        reader: &dyn FilesystemReader,
+        path: &VPath,
+    ) -> Result<fsbridge_core::NodeId, FsError> {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return reader.resolve(path, false);
+        };
+        let dir = match &self.parent {
+            Some((p, d)) if *p == parent => *d,
+            _ => {
+                self.parent = None;
+                self.children.clear();
+                // Intermediate components are followed, as `resolve` does.
+                let dir = reader.resolve(&parent, true)?;
+                for e in reader.read_dir(dir)? {
+                    self.children.insert(e.name.as_bytes().to_vec(), e.node);
+                }
+                self.children.shrink_to(self.children.len().max(1024));
+                self.parent = Some((parent, dir));
+                dir
+            }
+        };
+        if let Some(&n) = self.children.get(name.as_bytes()) {
+            return Ok(n);
+        }
+        // Not byte-identical: the reader's own lookup decides (case-folding
+        // on FAT/exFAT/NTFS/HFS+, ...).
+        match reader.lookup_in(dir, name)? {
+            Some(e) => Ok(e.node),
+            None => Err(FsError::NotFound(path.to_string())),
+        }
+    }
+}
+
 /// Failures found by [`verify_transfer`], kept as JSON records in a log
 /// that spills to disk (memory stays bounded even if everything fails).
 pub struct VerifyFailures {
@@ -294,6 +343,7 @@ pub fn verify_transfer(
     let mut cancelled = false;
     let mut err: Option<io::Error> = None;
     let mut buf = vec![0u8; 1 << 20];
+    let mut dirs = DirCache::default();
     let mut keep = |o: &EntryOutcome, failures: &mut VerifyFailures| -> bool {
         match serde_json::to_vec(o)
             .map_err(io::Error::from)
@@ -344,7 +394,7 @@ pub fn verify_transfer(
         checked += 1;
         let r = (|| -> Result<Option<String>, FsError> {
             let vp = VPath::parse_bytes(&e.src)?;
-            let node = reader.resolve(&vp, false)?;
+            let node = dirs.resolve(reader, &vp)?;
             let md = reader.metadata(node)?;
             if md.file_type != FileType::Regular {
                 return Ok(None);

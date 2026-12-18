@@ -102,12 +102,52 @@ constatée en pratique est un bug.
   nombre d'entrées : les clés de collision du plus large répertoire en cours
   (≈ 160 o par entrée d'un répertoire plat), la table de nœuds du lecteur
   (≈ 60–75 o par nœud pour l'hôte), l'ensemble des entrées déjà faites lors
-  d'une reprise (≈ 100 o par entrée), la liste des blocages d'un plan refusé,
-  et `verify`, qui charge encore tout le journal en mémoire.
-- **Reprise après un arrêt brutal** (SIGKILL, ou SIGINT qui n'annule pas
-  proprement) : un fichier déjà mis en place dont la ligne « fait » était
-  encore en tampon dans le journal fait refuser `resume` (« existe déjà à la
-  destination »). Défaut antérieur, reproduit, non corrigé.
+  d'une reprise (≈ 100 o par entrée), la liste des blocages d'un plan refusé.
+- **`verify`** lit le journal en flux : mesuré 157 MiB de pic pour un million
+  d'entrées (1 006 MiB avant ; 222 MiB sur un journal écrit par l'ancienne
+  version, écart non expliqué, voir `benchmarks/README.md`). Restent
+  proportionnels au nombre d'entrées : ≈ 8 o d'emplacement et ≈ 16–32 o de
+  table de hachage par destination, la table de nœuds du lecteur, et le
+  listage du plus large répertoire source. Les entrées sont vérifiées dans
+  l'ordre du journal (plus triées par chemin). Comme la copie, l'index
+  déborde dans `<répertoire d'état>/spill`.
+- **Reprise après un arrêt brutal** (corrigé, voir `docs/validation.md`) :
+  avant, les lignes « fait » restaient dans un tampon du processus ; un
+  fichier déjà renommé à sa place n'avait donc aucune trace et `resume` le
+  refusait (« existe déjà à la destination »). Désormais chaque
+  enregistrement est écrit d'un seul `write`, et un enregistrement
+  `started` précède chaque mise en place (fichier, lien, fifo). À la
+  reprise, une entrée `started` sans `done` est **revérifiée** (hachage
+  source et destination ; même inode pour un lien physique, même cible pour
+  un lien symbolique, même type pour une fifo) puis acceptée, ou signalée
+  en échec d'intégrité et **jamais écrasée** (à retirer à la main). Limites :
+  - garanti contre la mort du **processus** (SIGKILL, OOM, panique) à tous
+    les niveaux ; contre une **coupure de courant**, seul `strict` force le
+    `started` sur disque (`fsync`) avant le renommage. En `verified`/`fast`
+    après une coupure, la reprise peut refuser une entrée (collision) ou la
+    signaler corrompue, jamais l'écraser. Aucune coupure de courant réelle
+    n'a été testée (seulement des SIGKILL et des fins de journal déchirées ou
+    remplies de zéros fabriquées) ;
+  - une fin de journal déchirée (ligne incomplète ou illisible en dernier)
+    est ignorée et coupée avant d'écrire à nouveau ; une ligne illisible
+    **suivie** d'enregistrements valides fait refuser `resume`/`verify`
+    (journal endommagé : rien n'est deviné) ;
+  - deux enregistrements par fichier (journal ≈ 40 % plus gros) et un appel
+    système par enregistrement ; sur un million de fichiers vides, pas
+    d'écart de durée mesurable (un essai) ;
+  - les `.part` d'entrées qui ont disparu de la source entre les deux
+    exécutions ne sont pas supprimés ; rien n'empêche deux `resume`
+    simultanés du même transfert ;
+  - un manifeste `preserve` du même identifiant de transfert est remplacé
+    à la reprise (son nom contient l'identifiant unique du transfert) ;
+  - `verify` signale (code 1, statut `not_attempted`) les entrées
+    commencées mais jamais terminées au lieu de les ignorer.
+- **Lecture de la source hôte** (défaut antérieur, hors de ce chantier,
+  constaté par le test de reprise) : la sonde de capacités du lecteur hôte
+  crée puis supprime des fichiers `.fsbridge-probe-*` **dans la racine de la
+  source**, ce qui change sa date de modification (sur une source en lecture
+  seule, la sonde échoue et les capacités sont devinées, avec une note). Non
+  corrigé ici (`fsbridge-native`).
 
 ## Plateformes
 

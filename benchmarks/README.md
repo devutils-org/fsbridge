@@ -81,3 +81,35 @@ durées sont bruitées.
 
 Non mesuré : l'effet de `--spill-threshold-mib` plus bas ; `benchmarks/mem.sh`
 (images ext4) n'a pas encore été exécuté.
+
+### `verify` en flux (`results/20261218T191500Z-verify-memory`)
+
+Même méthode (`fsbridge-lab measure`), 1 M fichiers vides en 1 000
+répertoires de 1 000, btrfs, binaires `--release` ; « avant » = bdffa20,
+« après » = cette branche. `verify` relit le journal de la copie précédente.
+
+| Scénario | avant (bdffa20) | après |
+|---|---|---|
+| 1 M, `verify` | 1 006 MiB, 730,6 s | 156,7 MiB, 23,8 s (3 essais : 156,5–156,7 MiB, 23,8–24,9 s) |
+| 1 M, `verify` d'un journal écrit par l'ancienne version | — | 221,8 MiB, 23,3 s (3 essais : 221,8–223,2 MiB, 23,2–23,7 s) |
+| 1 M, copie (contrôle : une écriture par enregistrement de journal, deux enregistrements par fichier) | 181,4 MiB, 64,6 s | 185,4 MiB, 62,6 s (un essai chacun) |
+
+- Mémoire : avant, tout le journal était chargé (`Vec` d'enregistrements,
+  table source, liste triée des clés, puis un résultat complet par entrée).
+  Après : un index compact (≈ 8 o d'emplacement + ≈ 16–32 o de table de
+  hachage par destination, mesuré < 48 o par entrée dans les tests) et un
+  journal d'enregistrements qui déborde sur disque au-delà de 64 MiB ; seuls
+  les échecs sont conservés (eux aussi dans un journal qui déborde). Le reste
+  du pic vient surtout de la table de nœuds du lecteur hôte (≈ 60–75 o par
+  nœud) et des 64 MiB gardés en mémoire avant débordement.
+- L'écart 157 / 222 MiB selon l'origine du journal est reproductible (3
+  essais) mais **non expliqué** ; hypothèse non vérifiée : moment du
+  débordement par rapport aux agrandissements de la table de hachage et à
+  la fragmentation de l'allocateur.
+- Durée : l'essentiel du gain ne vient pas du flux mais de la résolution des
+  chemins source : le lecteur hôte n'a pas de recherche indexée (chaque
+  `resolve` relit le répertoire entier, O(n × largeur)) ; `verify` garde
+  désormais le listage du dernier répertoire (mémoire : le plus large
+  répertoire).
+- Le journal fait 267 Mo au lieu de 192 Mo (enregistrement `started` avant
+  chaque mise en place, nécessaire à la reprise après arrêt brutal).

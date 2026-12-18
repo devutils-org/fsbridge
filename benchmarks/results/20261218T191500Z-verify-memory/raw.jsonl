@@ -1,0 +1,10 @@
+{"label":"before","scenario":"copy","entries":1000000,"m":{"exit":0,"max_rss_kib":185788,"sys_s":148.096575,"user_s":31.718452,"wall_s":64.62187613}}
+{"label":"before","scenario":"verify","entries":1000000,"m":{"exit":0,"max_rss_kib":1030312,"sys_s":369.064513,"user_s":358.040798,"wall_s":730.640975315}}
+{"label":"after","scenario":"copy","entries":1000000,"m":{"exit":0,"max_rss_kib":189808,"sys_s":143.923257,"user_s":33.097313,"wall_s":62.614410817}}
+{"label":"after","scenario":"verify","entries":1000000,"m":{"exit":0,"max_rss_kib":160476,"sys_s":6.977976,"user_s":16.738476,"wall_s":23.839375917}}
+{"label":"after","scenario":"verify","entries":1000000,"m":{"exit":0,"max_rss_kib":160256,"sys_s":7.012736,"user_s":17.72743,"wall_s":24.86897148}}
+{"label":"after","scenario":"verify","entries":1000000,"m":{"exit":0,"max_rss_kib":160400,"sys_s":6.9427769999999995,"user_s":16.945253,"wall_s":24.006725686}}
+{"label":"after","scenario":"verify-journal-of-before","entries":1000000,"m":{"exit":0,"max_rss_kib":227092,"sys_s":6.362541,"user_s":16.810857,"wall_s":23.29363697}}
+{"label":"after","scenario":"verify-journal-of-before","entries":1000000,"m":{"exit":0,"max_rss_kib":228572,"sys_s":6.158938,"user_s":16.900885,"wall_s":23.176990028}}
+{"label":"after","scenario":"verify-journal-of-before","entries":1000000,"m":{"exit":0,"max_rss_kib":227480,"sys_s":6.481915,"user_s":17.116773,"wall_s":23.720476034}}
+{"label":"after-final","scenario":"verify","entries":1000000,"m":{"exit":0,"max_rss_kib":160428,"sys_s":7.121914,"user_s":17.124695,"wall_s":24.37483261}}
