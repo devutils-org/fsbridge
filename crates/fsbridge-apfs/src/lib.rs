@@ -67,6 +67,11 @@ const DECMPFS_XATTR: &str = "com.apple.decmpfs";
 const MAX_RECORDS: usize = 1 << 22;
 const MAX_EXTENTS: usize = 1 << 22;
 const MAX_XATTR_STREAM: u64 = 64 << 20;
+/// Total bytes of extended-attribute values materialised for one inode
+/// (many records may point at the same large stream).
+const MAX_XATTR_TOTAL: u64 = 64 << 20;
+/// Total bytes of raw records copied out by one tree scan.
+const MAX_RECORD_BYTES: usize = 256 << 20;
 const MAX_SYMLINK: u64 = 64 << 10;
 const EXTENT_CACHE_MAX: usize = 1024;
 
@@ -298,9 +303,14 @@ impl ApfsFs {
             Ok((h & OBJ_ID_MASK, (h >> 60) as u8).cmp(&(oid, ty)))
         };
         let mut out = Vec::new();
+        let mut bytes = 0usize;
         btree::scan(&src, &spec, self.root_tree, &cmp, &mut |k, v| {
             if out.len() >= MAX_RECORDS {
                 return Err(corrupt("too many records for one object"));
+            }
+            bytes = bytes.saturating_add(k.len() + v.len() + 48);
+            if bytes > MAX_RECORD_BYTES {
+                return Err(corrupt("records of one object exceed the size limit"));
             }
             out.push((k.to_vec(), v.to_vec()));
             Ok(())
@@ -471,6 +481,7 @@ impl ApfsFs {
     /// Raw extended attributes: (name, flags, value) with values resolved.
     fn raw_xattrs(&self, id: u64, only: Option<&str>) -> Result<Vec<(String, Vec<u8>)>> {
         let mut out = Vec::new();
+        let mut total = 0u64;
         for (k, v) in self.records(id, J_XATTR)? {
             let nlen = usize::from(le16(&k, 8)?);
             let name = cstr(slice(&k, 10, nlen)?)?;
@@ -490,10 +501,23 @@ impl ApfsFs {
                 } else {
                     MAX_XATTR_STREAM
                 };
+                // Checked before allocating: the per-inode total is bounded
+                // even when every record points at the same stream.
+                if total.saturating_add(size) > MAX_XATTR_TOTAL {
+                    return Err(FsError::Unsupported(format!(
+                        "apfs: extended attributes of inode {id} exceed the {MAX_XATTR_TOTAL}-byte limit"
+                    )));
+                }
                 self.read_stream_all(xoid, size, cap)?
             } else {
                 return Err(corrupt(format!("xattr {name:?} has no data flag")));
             };
+            total = total.saturating_add(value.len() as u64);
+            if total > MAX_XATTR_TOTAL {
+                return Err(FsError::Unsupported(format!(
+                    "apfs: extended attributes of inode {id} exceed the {MAX_XATTR_TOTAL}-byte limit"
+                )));
+            }
             out.push((name, value));
         }
         Ok(out)
@@ -531,17 +555,19 @@ impl ApfsFs {
         if ino.dstream.is_none() {
             return Ok(Vec::new());
         }
-        Ok(self
-            .extents(ino.private_id)?
+        self.extents(ino.private_id)?
             .iter()
             .map(|e| {
-                (
-                    e.logical,
-                    e.len,
-                    (e.phys != 0).then(|| e.phys * self.ctx.bs),
-                )
+                let phys = match e.phys {
+                    0 => None,
+                    p => Some(
+                        p.checked_mul(self.ctx.bs)
+                            .ok_or_else(|| corrupt("extent address overflows"))?,
+                    ),
+                };
+                Ok((e.logical, e.len, phys))
             })
-            .collect())
+            .collect()
     }
 }
 

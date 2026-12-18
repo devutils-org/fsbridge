@@ -7,7 +7,8 @@
 //!    implementation, through `scripts/apfs-oracle.sh`.
 //!
 //! Fixtures are fetched by `scripts/fetch-apfs-fixtures.sh`; tests print SKIP
-//! and pass when they are absent.
+//! and pass when they are absent, unless `FSBRIDGE_REQUIRE_FIXTURES=1`.
+//! Fixture-independent coverage lives in `tests/synthetic.rs`.
 
 mod common;
 
@@ -153,6 +154,7 @@ fn libfsapfs_recorded_manifest() {
     let Some(fs) = open() else { return };
     let p = fixture_dir().join("apfs.raw.oracle.json");
     let Ok(j) = std::fs::read(&p) else {
+        assert!(!require_fixtures(), "{} absent", p.display());
         eprintln!(
             "SKIP: {} absent; run scripts/fetch-apfs-fixtures.sh --oracle",
             p.display()
@@ -161,6 +163,11 @@ fn libfsapfs_recorded_manifest() {
     };
     let oracle: serde_json::Value = serde_json::from_slice(&j).unwrap();
     assert_eq!(oracle["volume_name"], "apfs_test");
+    assert_eq!(
+        oracle["libfsapfs_version"].as_str(),
+        Some(LIBFSAPFS_VERSION),
+        "recorded oracle from an unpinned libfsapfs: re-run scripts/fetch-apfs-fixtures.sh --oracle"
+    );
     let (n, fields, diffs) = compare_with_oracle(&walk(&fs), &oracle);
     eprintln!(
         "apfs.raw vs libfsapfs: {n} entries, {fields} fields compared, {} differences",
@@ -187,6 +194,10 @@ fn libfsapfs_live_oracle() {
         String::from_utf8_lossy(&out.stderr)
     );
     let oracle: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        oracle["libfsapfs_version"].as_str(),
+        Some(LIBFSAPFS_VERSION)
+    );
     let (n, fields, diffs) = compare_with_oracle(&walk(&fs), &oracle);
     eprintln!(
         "apfs.raw vs live libfsapfs: {n} entries, {fields} fields compared, {} differences",

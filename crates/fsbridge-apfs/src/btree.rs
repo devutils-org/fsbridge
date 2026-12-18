@@ -3,12 +3,15 @@
 //! APFS B-tree nodes have no sibling links: a range scan descends every
 //! child whose key interval can hold the searched prefix. Levels must
 //! strictly decrease (so the walk terminates on hostile trees), every node is
-//! checksum-verified by the [`NodeSource`], and the number of nodes visited
-//! per scan is capped.
+//! checksum-verified by the [`NodeSource`], a node referenced twice within
+//! one scan is rejected (a hostile DAG of shared children would otherwise
+//! multiply the work and the records returned), and the number of nodes
+//! visited per scan is capped.
 
 use crate::raw::{corrupt, le16, le32, le64, slice, ObjHeader, T_BTREE, T_BTREE_NODE};
 use fsbridge_core::Result;
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 const BTNODE_ROOT: u16 = 0x1;
 const BTNODE_LEAF: u16 = 0x2;
@@ -159,8 +162,17 @@ pub fn scan(
     cmp: &dyn Fn(&[u8]) -> Result<Ordering>,
     f: &mut dyn FnMut(&[u8], &[u8]) -> Result<()>,
 ) -> Result<()> {
-    let mut budget = MAX_NODES_PER_SCAN;
-    walk(src, spec, root, None, cmp, f, &mut budget)
+    let mut st = ScanState {
+        budget: MAX_NODES_PER_SCAN,
+        seen: HashSet::new(),
+    };
+    walk(src, spec, root, None, cmp, f, &mut st)
+}
+
+struct ScanState {
+    budget: usize,
+    /// Node oids already visited by this scan: a tree never shares a node.
+    seen: HashSet<u64>,
 }
 
 fn walk(
@@ -170,12 +182,17 @@ fn walk(
     expect_level: Option<u16>,
     cmp: &dyn Fn(&[u8]) -> Result<Ordering>,
     f: &mut dyn FnMut(&[u8], &[u8]) -> Result<()>,
-    budget: &mut usize,
+    st: &mut ScanState,
 ) -> Result<()> {
-    if *budget == 0 {
+    if st.budget == 0 {
         return Err(corrupt("B-tree scan visits too many nodes"));
     }
-    *budget -= 1;
+    st.budget -= 1;
+    if !st.seen.insert(oid) {
+        return Err(corrupt(format!(
+            "B-tree node {oid:#x} is referenced more than once"
+        )));
+    }
     let blk = src.node(oid, spec.physical)?;
     let hdr = ObjHeader::parse(&blk)?;
     let is_root = expect_level.is_none();
@@ -214,7 +231,7 @@ fn walk(
             continue;
         }
         let child = le64(node.val(i)?, 0)?;
-        walk(src, spec, child, Some(node.level - 1), cmp, f, budget)?;
+        walk(src, spec, child, Some(node.level - 1), cmp, f, st)?;
     }
     Ok(())
 }
@@ -375,5 +392,32 @@ mod tests {
         b[n - 8..].copy_from_slice(&1u64.to_le_bytes());
         src.0.insert(200, b);
         assert!(collect(&src, 1, 3).is_err());
+    }
+
+    #[test]
+    fn shared_children_are_rejected() {
+        // Root -> 2 x the same index node -> 2 x the same leaf: a DAG that
+        // would yield every record four times.
+        let rec = key(5, 9, 0);
+        let mut m = HashMap::new();
+        m.insert(300, node(0, false, 300, &[(rec.clone(), vec![1])]));
+        let ptr = |c: u64| (rec.clone(), c.to_le_bytes().to_vec());
+        m.insert(301, node(1, false, 301, &[ptr(300), ptr(300)]));
+        m.insert(1, node(2, true, 1, &[ptr(301), ptr(301)]));
+        let src = Mem(m);
+        let spec = TreeSpec {
+            subtype: T_FSTREE,
+            physical: false,
+            fixed: None,
+        };
+        let cmp = |k: &[u8]| Ok((le64(k, 0)? & OBJ_MASK).cmp(&5));
+        let mut n = 0;
+        let r = scan(&src, &spec, 1, &cmp, &mut |_, _| {
+            n += 1;
+            Ok(())
+        });
+        let e = r.expect_err("DAG accepted");
+        assert!(e.to_string().contains("referenced more than once"), "{e}");
+        assert_eq!(n, 1, "records were duplicated before the error");
     }
 }

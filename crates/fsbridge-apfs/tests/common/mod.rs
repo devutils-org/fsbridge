@@ -1,6 +1,8 @@
 //! Shared helpers for the APFS fixture tests.
 #![allow(dead_code)]
 
+pub mod synth;
+
 use fsbridge_block::{DeviceRef, MemDevice};
 use fsbridge_core::{FileType, FilesystemReader, NodeId};
 use sha2::{Digest, Sha256};
@@ -12,11 +14,26 @@ pub fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/generated/apfs")
 }
 
+/// Pinned libfsapfs version the recorded oracle must come from.
+pub const LIBFSAPFS_VERSION: &str = "20261030";
+
+/// With `FSBRIDGE_REQUIRE_FIXTURES=1` a missing fixture fails the test
+/// instead of skipping it (for CI jobs that fetch the fixtures).
+pub fn require_fixtures() -> bool {
+    std::env::var("FSBRIDGE_REQUIRE_FIXTURES").is_ok_and(|v| v == "1")
+}
+
 /// Load a fixture into memory, or print why the test is skipped.
 pub fn fixture(name: &str) -> Option<Vec<u8>> {
     let p = fixture_dir().join(name);
     match std::fs::read(&p) {
         Ok(b) => Some(b),
+        Err(e) if require_fixtures() => {
+            panic!(
+                "{} absent ({e}) and FSBRIDGE_REQUIRE_FIXTURES=1",
+                p.display()
+            )
+        }
         Err(_) => {
             eprintln!(
                 "SKIP: {} absent; run scripts/fetch-apfs-fixtures.sh",

@@ -244,7 +244,10 @@ impl Container {
                 let Some(p) = desc_base.checked_add(i).filter(|p| *p < count0) else {
                     break;
                 };
-                let Ok(b) = dev.read_vec(p * bs, bs as usize) else {
+                let Some(at) = p.checked_mul(bs) else {
+                    break;
+                };
+                let Ok(b) = dev.read_vec(at, bs as usize) else {
                     continue;
                 };
                 if !checksum_ok(&b) {

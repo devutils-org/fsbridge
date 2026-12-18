@@ -4,7 +4,9 @@ libfsapfs (pyfsapfs, by Joachim Metz, the reference used by dfvfs) and print
 a JSON manifest on stdout.
 
 Run inside a throw-away container (see scripts/apfs-oracle.sh); never on the
-host. usage: apfs-oracle.py <image> [<byte offset of the container>]
+host. usage: apfs-oracle.py <image> [<byte offset> [<expected version>]]
+The libfsapfs version is recorded in the output ("libfsapfs_version") and,
+when an expected version is given, must match it.
 """
 import hashlib
 import json
@@ -18,6 +20,9 @@ KINDS = {0o040000: "dir", 0o100000: "file", 0o120000: "symlink"}
 def main():
     path = sys.argv[1]
     offset = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    version = pyfsapfs.get_version()
+    if len(sys.argv) > 3 and version != sys.argv[3]:
+        raise SystemExit("libfsapfs %s installed, %s expected" % (version, sys.argv[3]))
     f = open(path, "rb")
     f.seek(offset)
 
@@ -40,7 +45,7 @@ def main():
 
     c = pyfsapfs.container()
     c.open_file_object(Sub())
-    out = {"volumes": c.number_of_volumes, "entries": {}}
+    out = {"volumes": c.number_of_volumes, "entries": {}, "libfsapfs_version": version}
     v = c.get_volume(0)
     out["volume_name"] = v.name
     out["volume_identifier"] = v.identifier
