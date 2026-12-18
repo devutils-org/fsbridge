@@ -326,6 +326,12 @@ fn fat_exfat_case_lookup_and_utc_offset_match_oracles() {
         .arg(&out)
         .status()
         .unwrap();
+    // Exit 3: vfat/exfat not registered in /proc/filesystems. The lab never
+    // loads a kernel module itself, so it can only skip (CI preloads them).
+    if st.code() == Some(3) && std::env::var_os("FSBRIDGE_REQUIRE_FIXTURES").is_none() {
+        println!("SKIPPED: vfat/exfat not registered in /proc/filesystems");
+        return;
+    }
     assert!(st.success(), "case-tz image build failed");
     let mut fat = std::fs::read(out.join("fat.img")).unwrap();
     case_tz::fat_patch(&mut fat);

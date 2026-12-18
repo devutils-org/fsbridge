@@ -1,0 +1,5 @@
+# Test inputs are compared byte for byte: never convert line endings
+# (Windows runners check out with core.autocrlf=true).
+crates/*/tests/data/** -text
+crates/*/tests/fixtures/** -text
+fixtures/** -text

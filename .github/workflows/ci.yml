@@ -45,7 +45,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: x86_64-unknown-linux-musl }
       - run: sudo apt-get update && sudo apt-get install -y e2fsprogs musl-tools
+      # The case/time-zone lab uses the kernel vfat/exfat drivers as oracles
+      # and never loads modules itself: preload them on this disposable runner.
+      - run: sudo modprobe -a vfat exfat && grep -wE 'vfat|exfat' /proc/filesystems
       - run: cargo test -p fsbridge-cli --test lab_foreign -- --ignored
+        env: { FSBRIDGE_REQUIRE_FIXTURES: "1" }
 
   lab-backends:
     # NTFS features, Btrfs, XFS, HFS+, APFS (incl. decmpfs) against independent oracles
