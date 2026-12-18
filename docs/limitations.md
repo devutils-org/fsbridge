@@ -8,7 +8,42 @@ constatée en pratique est un bug.
 
 - **Écriture vers un FS étranger** : non implémentée (tous les systèmes
   étrangers sont en lecture seule). `copy` vers une image est refusé.
-- **ZFS, ReFS** : détection seule (ADR 0005).
+- **ZFS, ReFS** : détection seule (ADR 0005) ; toute lecture de fichier est
+  refusée (`unsupported`, code 10).
+  - **ZFS** : `probe` décode les quatre étiquettes d'un périphérique (nvlist
+    XDR : nom et GUID du pool, version, txg de configuration, état, arbre de
+    vdev, `features_for_read`) et l'anneau d'uberblocks, sommes SHA-256
+    « label » vérifiées, et rapporte l'uberblock valide le plus récent **de ce
+    périphérique** : pour un pool à plusieurs vdev, l'uberblock choisi par
+    l'import est le plus récent de tous les périphériques (OpenZFS n'en écrit
+    qu'un sous-ensemble à chaque txg au-delà de 3 vdev de premier niveau).
+    Seul le format d'étiquette classique (256 KiB) est lu. Validé contre zdb
+    sur des pools écrits par `ztest` (OpenZFS 2.4.5 en espace utilisateur) :
+    **aucun pool créé par `zpool create` et le module noyau** (module absent
+    et chargement interdit ici), aucun pool big-endian réel (testé seulement
+    sur étiquettes fabriquées), pas de pool chiffré ni de vdev à étiquette
+    étendue. `zdb -l -u` ne vérifie pas la somme des uberblocks (constaté :
+    un uberblock corrompu y reste affiché) ; FSBridge suit l'import, qui la
+    vérifie.
+  - **ReFS** : `probe` lit l'en-tête de volume (version, taille de cluster,
+    numéro de série, somme FSRS vérifiée selon l'algorithme documenté par
+    Microsoft, copie dans le dernier secteur), le superbloc (bloc de
+    métadonnées 30) et les points de contrôle (le plus récent par numéro de
+    séquence). **Sommes de contrôle des blocs de métadonnées (CRC32C, CRC64,
+    SHA-256) non vérifiées** : leur couverture n'est pas documentée et les
+    variantes simples essayées ne correspondent pas aux volumes Windows.
+    Disposition issue de la documentation de libfsrefs (pas de spécification
+    Microsoft, aucun lecteur ReFS sous Linux). Validé sur 9 volumes écrits
+    par Windows 10/11 (ReFS 3.4, 3.7, 3.9, 3.10, 3.14 ; clusters 4 et 64 KiB)
+    du corpus public forefst (CC BY 4.0) : version et cluster identiques au
+    manifeste du corpus ; le numéro de série et le GUID de volume ne sont
+    recoupés qu'avec la copie de l'en-tête (pas de sortie Windows
+    disponible). **ReFS 1.x (Windows 8 / 2012) non validé** (aucune image),
+    ni les secteurs de 4 KiB. libfsrefs (seul autre lecteur) n'a pas pu servir
+    d'oracle : il n'existe ni paquet ni version publiée, et sa construction
+    depuis git n'a pas été autorisée dans cet environnement. Sur un volume
+    mis à niveau 3.4 → 3.14 par Windows 11, la copie de l'en-tête dit encore
+    3.4 : signalé, pas traité comme une erreur.
 - **ext4** : contenu des fichiers fscrypt refusé (noms chiffrés non
   déchiffrés) ; compression, `journal_dev`, `dirdata` refusés ; casefold :
   recherche exacte seulement ; le journal n'est jamais rejoué (un volume
@@ -125,6 +160,9 @@ constatée en pratique est un bug.
 ## Outillage
 
 - Fuzz par mutation et proptest, pas de `cargo-fuzz` (nightly absent).
-- Les tests de laboratoire (FAT/exFAT/NTFS/APFS/HFS+/Btrfs/XFS) nécessitent Docker (et un conteneur `--privileged`
+- Les tests de laboratoire (FAT/exFAT/NTFS/APFS/HFS+/Btrfs/XFS/ZFS) nécessitent Docker (et un conteneur `--privileged`
   pour attacher une boucle à l'image exFAT jetable) ; ils sont `#[ignore]`
   dans `cargo test` et lancés par `scripts/lab.sh`.
+- Le laboratoire ReFS demande le téléchargement de 2,9 Go d'images
+  (`scripts/fetch-refs-fixtures.sh`) : absent de la CI, sauté par
+  `scripts/lab.sh` si les images manquent (affiché).

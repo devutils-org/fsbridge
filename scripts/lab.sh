@@ -3,6 +3,7 @@
 # image files under a temporary directory: no host disk is touched.
 #
 #   scripts/lab.sh            unit + property + ext4 + mount + all Docker oracle labs + short fuzz
+#                             (+ ReFS headers if scripts/fetch-refs-fixtures.sh was run)
 #   scripts/lab.sh --quick    skip Docker and fuzz
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -30,6 +31,15 @@ if [ $QUICK = 0 ]; then
     step "APFS against libfsapfs (macOS-written dfvfs image, Docker + network)"
     scripts/fetch-apfs-fixtures.sh --oracle >/dev/null
     FSBRIDGE_REQUIRE_FIXTURES=1 cargo test -q --release -p fsbridge-apfs -- --include-ignored
+    step "ZFS labels and uberblocks against zdb (ztest pools on files, Docker)"
+    cargo test -q --release -p fsbridge-probe --test lab_zfs -- --ignored
+    step "ReFS headers against Windows-written volumes (forefst corpus, CC BY 4.0)"
+    REFS=${FSBRIDGE_REFS_IMAGES:-fixtures/generated/refs/refs-secondary-pre314}
+    if [ -f "$REFS/.verified" ] || [ -n "${FSBRIDGE_REFS_IMAGES:-}" ]; then
+      FSBRIDGE_REFS_IMAGES=$REFS cargo test -q --release -p fsbridge-probe --test lab_refs -- --ignored
+    else
+      echo "SKIPPED: ReFS images absent (2.9 GB: run scripts/fetch-refs-fixtures.sh first)"
+    fi
     step "mutation fuzzing (short)"
     T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
     cargo run -q --release -p fsbridge-testkit -- gen "$T/src" --many 50 --big-mib 2 >/dev/null
