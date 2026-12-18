@@ -349,7 +349,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let name = OsStr::from_bytes(b"caf\xe9-\xff");
         let sub = tmp.path().join(name);
-        std::fs::create_dir(&sub).unwrap();
+        if let Err(e) = std::fs::create_dir(&sub) {
+            // APFS (macOS) and other UTF-8-only file systems refuse such
+            // names (EILSEQ): nothing to read back there.
+            println!("SKIPPED: host file system refuses non-UTF-8 names: {e}");
+            return;
+        }
         std::fs::write(sub.join(name), b"x").unwrap();
         let r = NativeReader::new(tmp.path()).unwrap();
         let d = r.read_dir(r.root()).unwrap();
