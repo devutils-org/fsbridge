@@ -24,8 +24,11 @@ Priorités proposées, de la plus utile à la plus lointaine.
 6. Btrfs multi-périphériques (RAID1/10), XFS temps réel ; lecture des
    instantanés/sous-volumes Btrfs au choix de l'utilisateur.
 7. Montage macOS (macFUSE/FSKit) testé ; Windows (WinFsp) en lecture seule.
-8. Destinations hôte→hôte : `copy_file_range`/reflink optionnels quand la
-   vérification n'est pas demandée.
+8. ~~Destinations hôte→hôte : `copy_file_range`/reflink optionnels~~ fait
+   (`--fast-copy`, ADR 0011 ; la vérification reste entière). Reste :
+   Windows (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`, ReFS/Dev Drive), plages de
+   données du lecteur natif (`SEEK_DATA`) pour garder les trous, mesures sur
+   supports réels.
 
 ## Long terme
 9. Écriture vers des images **jetables** (FAT/exFAT d'abord), validée par

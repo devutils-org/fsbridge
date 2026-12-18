@@ -35,6 +35,7 @@ pub mod report;
 mod store;
 
 pub use exec::{execute, verify_transfer, Labels};
+pub use report::FastCopyTotals;
 
 /// Convenience constructor for [`Labels`].
 pub fn exec_labels(
@@ -84,6 +85,45 @@ impl FromStr for OnCollision {
     }
 }
 
+/// Kernel-side copy of host files (`--fast-copy`, ADR 0011). Only used when
+/// the source reader exposes host files (host → host copies) and the
+/// transfer does not resume a partial file; any refusal of the kernel
+/// falls back to the ordinary streaming copy. Verification is unchanged:
+/// at `verified` / `strict` the source is still read and hashed, and the
+/// destination read back and compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FastCopy {
+    /// Data goes through FSBridge (read, hash, write). Default.
+    #[default]
+    Never,
+    /// `copy_file_range` (Linux): the kernel copies; on copy-on-write
+    /// filesystems (Btrfs, XFS) or network filesystems it may share extents
+    /// or copy server-side, at its discretion.
+    Auto,
+    /// Clone the whole file (Linux `FICLONE`, macOS `fclonefileat`): the
+    /// destination shares the source's data extents; no data is written.
+    Reflink,
+}
+
+impl FastCopy {
+    pub fn is_never(&self) -> bool {
+        *self == FastCopy::Never
+    }
+}
+
+impl FromStr for FastCopy {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "never" => Ok(Self::Never),
+            "auto" => Ok(Self::Auto),
+            "reflink" => Ok(Self::Reflink),
+            _ => Err(format!("unknown fast-copy mode '{s}' (never|auto|reflink)")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferOptions {
     pub policy: Policy,
@@ -112,6 +152,9 @@ pub struct TransferOptions {
     /// Directory for spill files (default: `<state dir>/spill`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spill_dir: Option<std::path::PathBuf>,
+    /// Kernel-side copy for host → host transfers (default: never).
+    #[serde(default, skip_serializing_if = "FastCopy::is_never")]
+    pub fast_copy: FastCopy,
 }
 
 /// Default [`TransferOptions::spill_threshold`]: 64 MiB.
@@ -139,6 +182,7 @@ impl Default for TransferOptions {
             max_consecutive_device_errors: 8,
             spill_threshold: DEFAULT_SPILL_THRESHOLD,
             spill_dir: None,
+            fast_copy: FastCopy::Never,
         }
     }
 }

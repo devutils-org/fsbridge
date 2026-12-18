@@ -51,7 +51,8 @@ symboliques sont résolus dans le volume (borne de 40 liens, `..` borné à la r
 fsbridge copy [--metadata strict|compatible|preserve] [--verify fast|verified|strict|blake3|sha256]
               [--hash blake3|sha256] [--dry-run] [-j N] [--chunk-kib K] [--bwlimit 50M]
               [--on-collision fail|skip|rename] [--preserve-owner] [--no-sparse]
-              [--no-space-check] [--no-journal] [-v] <source> <destination>
+              [--no-space-check] [--no-journal] [--fast-copy never|auto|reflink]
+              [-v] <source> <destination>
 ```
 
 - Sémantique de destination à la `cp` : un répertoire source copié dans un
@@ -64,6 +65,14 @@ fsbridge copy [--metadata strict|compatible|preserve] [--verify fast|verified|st
   hachage de la source pendant la lecture + relecture et hachage de la
   destination ; `strict` = verified + relecture et comparaison des métadonnées
   + `fsync` des fichiers et répertoires.
+- `--fast-copy` (hôte → hôte seulement, défaut `never`, ADR 0011) : `auto`
+  laisse le noyau copier (`copy_file_range` ; il peut partager les extents
+  sur Btrfs/XFS), `reflink` clone le fichier (`FICLONE`, `fclonefileat` :
+  la copie partage les blocs de la source). Repli sur la copie normale si le
+  noyau refuse (note sur l'entrée). La vérification est inchangée : en
+  `verified`/`strict`, la source est relue et hachée. Le rapport donne
+  `totals.fast_copy` (`cloned`, `kernel_copied`, `streamed`) et une ligne
+  `fast copy (...)`.
 - Ctrl-C : annulation propre (fichiers `.part` retirés, journal conservé,
   code 4), reprise par `fsbridge resume <id>`.
 

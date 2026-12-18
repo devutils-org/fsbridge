@@ -22,6 +22,8 @@ utilisé.**
 | `cargo test -p fsbridge-cli --test fat_trailing_names` | `ls`, `stat`, `copy` de noms FAT/exFAT finissant par un point ou une espace (fixtures ci-dessus) | — |
 | `cargo test -p fsbridge-cli --test lab_foreign fat_exfat_case -- --ignored` | régénère et compare ces réponses (`FSBRIDGE_UPDATE_FIXTURES=1` met à jour les fixtures) | Docker (`--privileged` seulement pour attacher des images jetables en boucle) |
 | `cargo test -p fsbridge-apfs --test decmpfs -- --ignored` et `cargo test -p fsbridge-hfsplus --test decmpfs -- --ignored` | decmpfs : compresseurs indépendants (zlib Python, lzfse d'Apple), libfsapfs, libfshfs, hfsfuse | Docker |
+| `cargo test -p fsbridge-cli --test lab_fastcopy -- --ignored --nocapture` | `--fast-copy` (ADR 0011) sur tmpfs, ext4, Btrfs, XFS (images jetables montées dans le conteneur ; un FS non enregistré dans le noyau est sauté, jamais chargé) et tmpfs → Btrfs, contre `sha256sum`, `cp --reflink=always`, `filefrag -v` ; temps (`FSBRIDGE_FASTCOPY_MIB`, 256 par défaut) | Docker (`--privileged` seulement pour attacher des images jetables en boucle) |
+| `cargo test -p fsbridge-cli --test fast_copy` | `--fast-copy` : même arbre que la copie normale pour chaque mode × niveau, repli sur refus du noyau, EIO = échec, données fausses du « noyau » détectées et jamais validées, source image jamais concernée | — |
 | `scripts/lab.sh [--quick]` | fmt, clippy `-D warnings`, tous les tests, labo étranger, fuzz court | Docker (sinon sauté, affiché) |
 | `scripts/fuzz.sh <dir-images> [N] [graines]` | fuzz par mutation de toutes les images d'un répertoire (lecteurs avec `mutfuzz`, sonde dont ZFS/ReFS avec `probefuzz`) | — |
 | `scripts/cross.sh [image]` | matrice de compilation croisée + tests de fumée émulés | zig, cargo-zigbuild, Docker |
@@ -60,6 +62,7 @@ xattrs `user.*` (dont 900 octets), un dépôt git à dates fixes.
 | ReFS (détection) | Windows 10 et 11 (corpus forefst, DOI 10.5281/zenodo.24747110) | manifeste du corpus (version, cluster) ; somme FSRS documentée par Microsoft |
 | montage | `fsbridge mount` | lecture directe de la même image |
 | transfert | moteur | arbre attendu ; hachages ; `verify` |
+| copie rapide hôte | `fsbridge copy --fast-copy` sur tmpfs/ext4/Btrfs/XFS montés depuis des images jetables | `sha256sum` (coreutils) ; `cp --reflink=always` (peut-on cloner ?) ; `filefrag -v` (extents `shared`) ; copie normale (`never`) |
 
 ## Injection de fautes
 
@@ -171,3 +174,17 @@ bon octet avec hachages corrects.
   le volume mis à niveau (copie restée en 3.4) ; 4 500 mutants, 0 panique.
 - Fuzz : 0 panique échappée (voir `docs/security.md`), y compris par
   mutation des vraies images APFS (100 000 mutants), HFS+, Btrfs, XFS et NTFS.
+- Copie rapide hôte (`lab_fastcopy`, noyau 7.3.7, Alpine, fichier de
+  512 MiB + 200 petits fichiers + 1 vide ; médiane de 3 copies + `sync`,
+  images jetables dans un tmpfs, machine partagée avec d'autres travaux :
+  temps **indicatifs**) : contenu identique à la source (`sha256sum`) pour
+  les 20 copies. `auto` : 201/201 fichiers copiés par `copy_file_range` sur
+  tmpfs, ext4 et Btrfs ; sur Btrfs, `filefrag` montre des extents `shared`
+  (le noyau a cloné). `reflink` : clones exactement là où `cp
+  --reflink=always` réussit (Btrfs : 201 clonés, extents partagés ; tmpfs et
+  ext4 : 0, repli avec note EOPNOTSUPP). tmpfs → Btrfs : EXDEV pour les deux
+  modes, repli. XFS **sauté** (module non chargé, le labo refuse de le
+  charger) : couvert seulement par la CI. Temps (s, `never` / `auto` /
+  `reflink`) : Btrfs `verified` 0,59 / 0,30 / 0,29 et `fast` 0,40 / 0,38 /
+  0,36 ; ext4 `verified` 1,14 / 1,03 / 0,72 (le `reflink` y est une copie
+  normale : l'écart mesure le bruit) ; tmpfs `verified` 0,76 / 0,61 / 0,62.

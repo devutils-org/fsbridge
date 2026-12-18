@@ -166,6 +166,76 @@ impl FileSink for NativeSink {
         let r = f.try_clone()?;
         Ok(Box::new(PositionalReader { f: r, off: 0 }))
     }
+    fn copy_range_from(&mut self, src: &File, off: u64, len: u64) -> std::io::Result<u64> {
+        let f = self.file.as_mut().expect("sink used after commit");
+        let n = platform::copy_file_range(src, f, off, len)?;
+        self.pos = self.pos.max(off + n);
+        Ok(n)
+    }
+    #[cfg(target_os = "linux")]
+    fn clone_file_from(&mut self, src: &File, want: u64) -> std::io::Result<&'static str> {
+        let f = self.file.as_mut().expect("sink used after commit");
+        platform::ficlone(src, f)?;
+        let mut len = f.metadata()?.len();
+        if len > want {
+            f.set_len(want)?;
+            len = want;
+        }
+        f.seek(SeekFrom::Start(len))?;
+        self.pos = len;
+        Ok("FICLONE")
+    }
+    #[cfg(target_os = "macos")]
+    fn clone_file_from(&mut self, src: &File, want: u64) -> std::io::Result<&'static str> {
+        use std::os::unix::fs::PermissionsExt;
+        // fclonefileat creates its destination: replace the (empty or
+        // partial) temporary file by the clone, then reopen it.
+        drop(self.file.take());
+        let tmp = self.tmp.clone();
+        let res = (|| -> std::io::Result<File> {
+            std::fs::remove_file(&tmp)?;
+            platform::fclonefileat(src, &tmp)?;
+            // The clone inherits the source's mode (possibly read-only) and
+            // extended attributes: the plan decides those, so start from a
+            // private, attribute-free file like an ordinary copy would.
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+            let names =
+                platform::list_xattrs(&tmp).map_err(|e| std::io::Error::other(e.to_string()))?;
+            for (name, _) in names {
+                platform::remove_xattr(&tmp, &name)?;
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .read(true)
+                .open(&tmp)
+        })();
+        match res {
+            Ok(mut f) => {
+                let mut len = f.metadata()?.len();
+                if len > want {
+                    f.set_len(want)?;
+                    len = want;
+                }
+                f.seek(SeekFrom::Start(len))?;
+                self.pos = len;
+                self.file = Some(f);
+                Ok("fclonefileat")
+            }
+            Err(e) => {
+                // Leave an empty temporary file for the fallback copy.
+                let _ = std::fs::remove_file(&tmp);
+                self.file = Some(
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .read(true)
+                        .create_new(true)
+                        .open(&tmp)?,
+                );
+                self.pos = 0;
+                Err(e)
+            }
+        }
+    }
 }
 
 /// Reads a file from offset 0 using positional reads (does not disturb the
@@ -407,6 +477,82 @@ impl FilesystemWriter for NativeWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fast_src(d: &Path) -> (Vec<u8>, File) {
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let p = d.join("src.bin");
+        std::fs::write(&p, &data).unwrap();
+        (data, File::open(&p).unwrap())
+    }
+
+    /// Kernel copy into a sink, in two ranges, then commit. On Linux
+    /// copy_file_range works within any local filesystem (the temporary
+    /// directory); elsewhere it must report `Unsupported` (fallback).
+    #[test]
+    fn copy_range_from_copies_or_reports_unsupported() {
+        let d = tempfile::tempdir().unwrap();
+        let (data, src) = fast_src(d.path());
+        let w = NativeWriter::new(d.path().join("out")).unwrap();
+        let p = VPath::parse("/c.bin").unwrap();
+        let mut s = w.create_file(&p, &WriteOptions::default()).unwrap();
+        match s.copy_range_from(&src, 0, 1_000_000) {
+            Ok(n) => {
+                assert_eq!(n, 1_000_000);
+                let mut off = n;
+                while off < data.len() as u64 {
+                    let k = s.copy_range_from(&src, off, 1 << 20).unwrap();
+                    assert!(k > 0);
+                    off += k;
+                }
+                // At the end of the source: 0.
+                assert_eq!(s.copy_range_from(&src, off, 10).unwrap(), 0);
+                let mut back = Vec::new();
+                s.read_back(false).unwrap().read_to_end(&mut back).unwrap();
+                assert!(back == data, "read-back differs from source");
+                s.commit().unwrap();
+                assert!(std::fs::read(d.path().join("out/c.bin")).unwrap() == data);
+            }
+            Err(e) => {
+                if cfg!(target_os = "linux") {
+                    panic!("copy_file_range failed: {e}");
+                }
+                assert_eq!(e.kind(), std::io::ErrorKind::Unsupported, "{e}");
+            }
+        }
+    }
+
+    /// A clone either reproduces the source exactly (Btrfs, XFS, APFS) or
+    /// is refused with `Unsupported`, leaving a usable, empty sink.
+    #[test]
+    fn clone_from_clones_or_reports_unsupported() {
+        let d = tempfile::tempdir().unwrap();
+        let (data, src) = fast_src(d.path());
+        let w = NativeWriter::new(d.path().join("out")).unwrap();
+        let p = VPath::parse("/r.bin").unwrap();
+        let mut s = w.create_file(&p, &WriteOptions::default()).unwrap();
+        s.write_all(b"stale prefix").unwrap();
+        // The plan saw a shorter file: the clone is cut back to that size.
+        let want = data.len() - 1000;
+        match s.clone_file_from(&src, want as u64) {
+            Ok(how) => {
+                eprintln!("cloned with {how}");
+                s.commit().unwrap();
+                assert!(std::fs::read(d.path().join("out/r.bin")).unwrap() == data[..want]);
+            }
+            Err(e) => {
+                eprintln!("clone refused: {e}");
+                assert_eq!(e.kind(), std::io::ErrorKind::Unsupported, "{e}");
+                // The sink still works for the fallback copy.
+                s.truncate_to(0).unwrap();
+                s.write_all(b"fallback").unwrap();
+                s.commit().unwrap();
+                assert_eq!(
+                    std::fs::read(d.path().join("out/r.bin")).unwrap(),
+                    b"fallback"
+                );
+            }
+        }
+    }
 
     #[test]
     fn never_overwrites_and_commits_atomically() {

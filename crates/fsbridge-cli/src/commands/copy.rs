@@ -66,6 +66,12 @@ pub struct CopyArgs {
     /// Directory for those temporary files (default: <state dir>/spill).
     #[arg(long)]
     pub spill_dir: Option<PathBuf>,
+    /// Kernel-side copy for host -> host transfers: never | auto
+    /// (copy_file_range, may share extents on Btrfs/XFS) | reflink (clone:
+    /// the copy shares the source's extents). Falls back to the normal copy
+    /// when the kernel refuses; verification is unchanged (ADR 0011).
+    #[arg(long, default_value = "never", value_name = "MODE")]
+    pub fast_copy: String,
 }
 
 fn parse_rate(s: &str) -> Result<u64, String> {
@@ -100,6 +106,7 @@ fn options(a: &CopyArgs) -> Result<TransferOptions, CliError> {
         no_space_check: a.no_space_check,
         spill_threshold: a.spill_threshold_mib.saturating_mul(1 << 20),
         spill_dir: a.spill_dir.clone(),
+        fast_copy: a.fast_copy.parse()?,
         ..Default::default()
     };
     match a.verify.parse::<fsbridge_integrity::VerifyLevel>() {
@@ -253,6 +260,15 @@ fn print_report(r: &TransferReport, out: &Out, verbose: bool) {
         r.status, t.files, t.dirs, t.symlinks, t.hard_links, t.skipped, t.failed, t.integrity_failures,
         human_size(t.bytes_copied), r.duration_s, r.throughput_mib_s
     ));
+    if let Some(f) = &t.fast_copy {
+        out.line(format!(
+            "fast copy ({}): {} cloned, {} copied by the kernel, {} copied by FSBridge",
+            format!("{:?}", r.options.fast_copy).to_lowercase(),
+            f.cloned,
+            f.kernel_copied,
+            f.streamed
+        ));
+    }
     if let Some(reason) = &r.reason {
         out.line(format!("reason: {reason}"));
     }

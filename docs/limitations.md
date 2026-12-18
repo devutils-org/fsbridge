@@ -135,8 +135,26 @@ constatée en pratique est un bug.
 ## Transfert
 
 - Pas de déplacement (la source n'est jamais supprimée) : voulu.
-- Hôte → hôte : pas de `copy_file_range` ni de reflink ; les données passent
-  par le hachage (voir les mesures dans `benchmarks/`).
+- Hôte → hôte, copie rapide (`--fast-copy auto|reflink`, ADR 0011) :
+  désactivée par défaut. `auto` (`copy_file_range`) **partage les extents**
+  sur Btrfs (constaté au labo : `filefrag` les marque `shared`), comme un
+  clone ; `reflink` produit toujours une destination qui partage les blocs de
+  la source : pas de seconde copie physique, et la relecture `strict` lit ces
+  blocs partagés. La source reste lue et hachée en `verified`/`strict`.
+  Repli sur la copie normale sur EXDEV, EOPNOTSUPP, ENOSYS, ENOTTY, EINVAL,
+  EPERM, EACCES (note par fichier) ; entre systèmes de fichiers différents
+  (tmpfs → Btrfs) `auto` et `reflink` retombent tous deux sur la copie
+  normale (noyau 7.3). Non implémentée sous **Windows** (ReFS/Dev Drive
+  seulement, non fait) ; **macOS** (`fclonefileat`) validé seulement par la
+  CI `macos-latest`, l'ACL héritée par le clone n'est pas retirée (mode et
+  xattrs le sont) ; `auto` n'a pas d'équivalent sur macOS (copie normale).
+  **XFS** : validé seulement dans la CI (module xfs non chargé sur la
+  machine de développement ; le labo refuse de le charger). Pas de copie
+  rapide pour un fichier repris ni pour une source image. Les mesures de
+  temps du labo (images en mémoire, machine partagée) sont indicatives.
+- Les fichiers creux d'une source **hôte** sont recopiés pleins (le lecteur
+  natif ne publie pas ses plages de données) ; un clone `reflink` conserve
+  les trous.
 - Le niveau `fast` ne détecte **pas** une corruption silencieuse de la
   destination (seules les tailles et erreurs d'E/S sont contrôlées) : testé et
   documenté. Utiliser `verified` (défaut) ou `strict`.

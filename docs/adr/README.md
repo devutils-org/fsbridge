@@ -15,3 +15,4 @@ jamais réécrite : une décision remplacée reçoit le statut « Remplacée par
 | [0008](0008-montage-optionnel-fuse.md) | Montage FUSE optionnel, hors du cœur, toujours ro,nosuid,nodev | Acceptée |
 | [0009](0009-validation-par-oracles.md) | Validation par oracles indépendants (e2fsprogs, kernel, ntfs-3g, mtools) | Acceptée |
 | [0010](0010-backends-apfs-hfsplus-btrfs-xfs.md) | Lecteurs APFS, HFS+, Btrfs et XFS écrits dans le projet | Acceptée |
+| [0011](0011-copie-rapide-hote.md) | Copie rapide hôte → hôte (`--fast-copy`), opt-in, vérification inchangée | Acceptée |

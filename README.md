@@ -31,7 +31,7 @@ $ fsbridge mount disque.img@2:/ /mnt/x                       # FUSE, ro,nosuid,n
 | XFS | ✅ v4/v5, tous formats de répertoires et d'attributs ; ⚠️ temps réel refusé | `xfs_db rdump`, `xfs_repair -n`, `getfattr` |
 | ZFS | ❌ détection seule : étiquettes (pool, GUID, version, txg, arbre de vdev, fonctionnalités) et uberblock le plus récent | `zdb` sur pools `ztest` (pas de `zpool create` noyau) |
 | ReFS | ❌ détection seule : version, cluster, numéro de série, superbloc, point de contrôle | 9 volumes écrits par Windows (corpus forefst) ; sommes des métadonnées non vérifiées |
-| Hôte (Linux) | lecture + écriture | tests de transfert |
+| Hôte (Linux) | lecture + écriture ; copie rapide optionnelle `--fast-copy auto\|reflink` (ADR 0011) | tests de transfert ; tmpfs/ext4/Btrfs contre `cp --reflink` |
 
 L'écriture **vers** un système de fichiers étranger n'est pas implémentée
 (choix de sécurité, ADR 0001). La matrice détaillée : `fsbridge

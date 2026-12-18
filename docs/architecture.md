@@ -51,7 +51,8 @@ fsbridge-partition  fsbridge-probe   backends lecteurs (FilesystemReader)
    physiques, cycles, contrôle d'espace libre, politique strict/compatible/preserve.
 5. `execute()` : répertoires → fichiers (pool de workers, plus gros d'abord,
    lecteur + canal borné pour les gros fichiers, hachage en flux, relecture de
-   vérification) → liens et fichiers spéciaux → métadonnées des répertoires
+   vérification ; `--fast-copy` : copie par le noyau puis hachage séparé de
+   la source, ADR 0011) → liens et fichiers spéciaux → métadonnées des répertoires
    (de bas en haut) → sidecar.
 6. Journal JSONL tout du long ; rapport final (JSON ou texte) ; code de sortie.
 
@@ -61,7 +62,7 @@ fsbridge-partition  fsbridge-probe   backends lecteurs (FilesystemReader)
 |---|---|---|
 | core, partition, probe, ext4, fat, ntfs, apfs, hfsplus, decmpfs, btrfs, xfs, integrity, transfer, engine, mount | **interdit** (`forbid`) | parseurs d'entrées hostiles |
 | block | ioctl `BLKSSZGET` (taille de secteur) | documenté dans `file.rs` |
-| native | `utimensat`, `lchown`, `*xattr`, `statvfs`, `statfs`, `renameat2`, `posix_fadvise`, `mkfifo` | appels système sans équivalent std |
+| native | `utimensat`, `lchown`, `*xattr`, `statvfs`, `statfs`, `renameat2`, `posix_fadvise`, `mkfifo`, `copy_file_range`, `ioctl(FICLONE)`, `fclonefileat` | appels système sans équivalent std |
 | metadata | `geteuid`/`getegid` | savoir si l'on peut appliquer un propriétaire |
 | cli | `geteuid` (doctor) | diagnostic |
 | testkit | `utimensat`, `posix_fadvise`, `getrusage` | génération de données et mesures |

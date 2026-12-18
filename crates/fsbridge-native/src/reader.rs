@@ -265,6 +265,10 @@ impl FilesystemReader for NativeReader {
         read_at_file(&f, offset, buf).map_err(|e| FsError::io(format!("read node {node}"), e))
     }
 
+    fn host_file(&self, node: NodeId) -> Option<Arc<File>> {
+        self.file(node).ok()
+    }
+
     fn read_link(&self, node: NodeId) -> Result<Vec<u8>> {
         let p = self.path(node)?;
         platform::link_target_bytes(&p).map_err(|e| io_err(&p, e))

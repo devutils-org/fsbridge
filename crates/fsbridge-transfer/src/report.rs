@@ -76,6 +76,21 @@ pub struct Totals {
     pub integrity_failures: u64,
     pub bytes_planned: u64,
     pub bytes_copied: u64,
+    /// What `--fast-copy` did (absent when it was not requested).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast_copy: Option<FastCopyTotals>,
+}
+
+/// Files copied by each path when a fast copy was requested (ADR 0011).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct FastCopyTotals {
+    /// Cloned whole (`FICLONE` / `fclonefileat`): data shared with the source.
+    pub cloned: u64,
+    /// Copied by the kernel (`copy_file_range`).
+    pub kernel_copied: u64,
+    /// Copied through FSBridge although a fast copy was requested: kernel
+    /// refusal (see the entry's notes), non-host source, or resumed file.
+    pub streamed: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
