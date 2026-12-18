@@ -48,6 +48,13 @@ pub struct TransferHeader {
     /// were read with 0.
     #[serde(default)]
     pub fat_utc_offset_minutes: i32,
+    /// Extra Btrfs member devices (`--btrfs-device`) the source was opened
+    /// with; `resume` and `verify` reopen it with them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub btrfs_devices: Vec<String>,
+    /// Btrfs subvolume (`--btrfs-subvol`) the source was read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub btrfs_subvolume: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

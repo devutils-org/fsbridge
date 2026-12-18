@@ -14,6 +14,7 @@ utilisé.**
 | `cargo test -p fsbridge-apfs -- --ignored` (après `scripts/fetch-apfs-fixtures.sh --oracle`) | APFS : image macOS dfvfs et images synthétiques contre libfsapfs ; refus des volumes chiffrés | Docker, réseau (téléchargement épinglé sha256) |
 | `cargo test -p fsbridge-hfsplus --test lab_docker -- --ignored` | HFS+ : hybride xorriso, mkfs.hfsplus, dfvfs contre hfsfuse et Sleuth Kit | Docker |
 | `cargo test -p fsbridge-btrfs --test lab_btrfs -- --ignored` | Btrfs : 11 variantes mkfs contre `btrfs restore` et la source | Docker (`--privileged` seulement pour l'image noyau, et seulement si btrfs est déjà chargé) |
+| `cargo test -p fsbridge-btrfs --test lab_btrfs_multidev -- --ignored` | Btrfs multi-périphériques (RAID1, RAID10, RAID0, RAID1C3, SINGLE sur 2, RAID5) et choix du sous-volume contre le montage lecture seule du noyau et `btrfs subvolume list` ; membres absents, copies endommagées ; CLI | Docker `--privileged` (boucles sur images jetables), btrfs déjà chargé dans le noyau |
 | `cargo test -p fsbridge-xfs --test lab_xfs -- --ignored` | XFS : variantes v4/v5 contre `xfs_db rdump`, `xfs_repair -n`, `getfattr` | Docker |
 | `cargo test -p fsbridge-ntfs --test ntfs_features -- --ignored` | NTFS : LZNT1, creux (plages contre `ntfsinfo`), recherche insensible à la casse contre lowntfs-3g | Docker |
 | `cargo test -p fsbridge-fat --test case_tz` | recherche insensible à la casse FAT/exFAT et `--fat-utc-offset` contre les réponses enregistrées du noyau, de mtools et de fsck.exfat | — |
@@ -50,6 +51,7 @@ xattrs `user.*` (dont 900 octets), un dépôt git à dates fixes.
 | APFS | macOS (images publiques dfvfs, sha256 épinglés) ; constructeur synthétique du projet | libfsapfs (C, indépendant) ; contenu documenté par dfvfs |
 | HFS+/HFSX | `xorriso -hfsplus` (libisofs), `mkfs.hfsplus`, images dfvfs | hfsfuse ; The Sleuth Kit ; `fsck.hfsplus` |
 | Btrfs | `mkfs.btrfs --rootdir` (11 variantes : sommes xxhash/sha256/blake2, nœuds 4k/64k, zlib/lzo/zstd, DUP, mixte, sous-volumes) | `btrfs restore` ; manifeste de la source ; `btrfs check --readonly` |
+| Btrfs multi-périphériques | `mkfs.btrfs -d raid1/raid10/raid0/raid1c3/single/raid5 -m raid1(c3)` sur 2 à 4 images jetables en boucle, peuplées par le pilote noyau (sous-volumes, sous-volume imbriqué, instantanés ro/rw, compression zstd) | montage noyau `-o ro` (racine et chaque `subvol=`), `btrfs subvolume list -p -u -q` / `-r`, `btrfs check --readonly` |
 | XFS | `mkfs.xfs -p` (v4, v5, blocs 512 o à 64 KiB, répertoires 8k, inodes 2k) + images éditées (journal sale, ACL) | `xfs_db rdump` ; `xfs_repair -n` ; `getfattr` ; source |
 | FAT/exFAT (casse, fuseau) | `mkfs.vfat`/`mkfs.exfat` + noms Unicode (grec, cyrillique, ß/ẞ, ı/İ, pleine chasse, alias 8.3), tables up-case modifiées | pilotes noyau vfat/exfat montés en lecture seule (`time_offset=`), mtools, fsck.exfat |
 | decmpfs (APFS, HFS+) | constructeur synthétique APFS, volumes HFS+ fabriqués à la main ; flux produits par zlib (Python) et lzfse d'Apple | libfsapfs, libfshfs, hfsfuse ; contenu d'origine |
@@ -91,6 +93,23 @@ bon octet avec hachages corrects.
   physiques).
 - Btrfs : 11 variantes × 194 entrées contre `btrfs restore` et 197 contre la
   source, 0 écart ; `btrfs check` propre.
+- Btrfs multi-périphériques : 4 684 entrées comparées au montage noyau, 0
+  écart (RAID1, RAID10, RAID0, RAID1C3, SINGLE sur 2 : racine 286 entrées et
+  les 5 sous-volumes par chemin et par id ; listes de sous-volumes identiques
+  à `btrfs subvolume list` : id, parent, génération, uuid, uuid parent,
+  lecture seule). Dégradé : RAID1 sans l'un ou l'autre membre, RAID10 sans un
+  membre, RAID1C3 avec un seul membre → identique au noyau ; RAID0 ou SINGLE
+  sans un membre, RAID10 sans une paire miroir → refus explicite. Copies
+  endommagées : données d'un membre RAID1 (768 blocs) ou RAID10 → données
+  exactes ; deux copies endommagées en secteurs alternés → exactes ; même
+  secteur sur les deux → erreur `corrupt` citant chaque copie ; 59 blocs
+  d'arbre d'un membre endommagés → identique au noyau. RAID5 : liste lisible,
+  données refusées. Seule différence admise : la date des répertoires
+  fictifs d'instantané (le noyau met l'heure courante). Fixtures RAID1/RAID10
+  écrites par le noyau committées (`tests/multidev.rs`, sans Docker), CLI
+  testée dessus (`fsbridge-cli/tests/btrfs_multidev.rs`). Fuzz par mutation
+  des quatre membres RAID10 (superblocs et blocs d'arbre, sommes recalculées)
+  : 3 000 mutants à la main, 48 à chaque `cargo test`, 0 panique.
 - XFS : 8 variantes (v5 blocs 1k/4k/64k, répertoires 8k, inodes 2k, v5 sans
   bigtime, v4, v4 512 o sans ftype) × 3 566 entrées contre la source et
   `xfs_db rdump`, 309 xattrs (tous espaces de noms) contre `getfattr`, 0

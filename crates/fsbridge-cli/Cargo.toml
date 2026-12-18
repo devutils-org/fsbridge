@@ -29,6 +29,8 @@ serde_json.workspace = true
 ctrlc = "3"
 
 [dev-dependencies]
+# Unpacks the committed btrfs multi-device fixtures (already a dependency of fsbridge-btrfs).
+miniz_oxide = "0.8"
 fsbridge-testkit = { path = "../fsbridge-testkit" }
 fsbridge-ext4.workspace = true
 tempfile.workspace = true

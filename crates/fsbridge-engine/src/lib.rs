@@ -218,12 +218,54 @@ pub fn probe_device(path: &Path) -> Result<DeviceReport> {
 
 /// Options that change how a volume is interpreted (never what is written:
 /// readers are read-only).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenOptions {
     /// UTC offset (minutes east of UTC) of the local time FAT timestamps
     /// were recorded in, also used for exFAT stamps without a recorded
     /// offset. 0 = read them as UTC.
     pub fat_utc_offset_minutes: i32,
+    /// Other member devices (images or block devices) of a multi-device
+    /// Btrfs volume, in any order; the location's image is one member.
+    /// Refused for non-Btrfs volumes.
+    pub btrfs_devices: Vec<PathBuf>,
+    /// Btrfs subvolume or snapshot to expose as the root: a numeric id, or
+    /// a path from the top level (`snaps/daily`, `/` = top level). `None` =
+    /// the default subvolume. Refused for non-Btrfs volumes.
+    pub btrfs_subvolume: Option<String>,
+}
+
+impl OpenOptions {
+    fn has_btrfs(&self) -> bool {
+        !self.btrfs_devices.is_empty() || self.btrfs_subvolume.is_some()
+    }
+}
+
+/// [`fsbridge_btrfs::BtrfsOptions`] for a `--btrfs-subvol` value: digits
+/// select by id, anything else by path (a leading `/` forces a path).
+pub fn btrfs_options(subvolume: Option<&str>) -> fsbridge_btrfs::BtrfsOptions {
+    let mut o = fsbridge_btrfs::BtrfsOptions::default();
+    match subvolume {
+        Some(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
+            // Out of range ids cannot exist: keep them as a (missing) path.
+            match s.parse() {
+                Ok(id) => o.subvolume = Some(id),
+                Err(_) => o.subvolume_path = Some(s.into()),
+            }
+        }
+        Some(s) => o.subvolume_path = Some(s.into()),
+        None => {}
+    }
+    o
+}
+
+/// Open a Btrfs volume whose first member is `first` with the extra member
+/// devices and subvolume of `opts`.
+fn open_btrfs(first: DeviceRef, opts: &OpenOptions) -> Result<fsbridge_btrfs::BtrfsFs> {
+    let mut devs = vec![first];
+    for p in &opts.btrfs_devices {
+        devs.push(open_device(p)?);
+    }
+    fsbridge_btrfs::BtrfsFs::open_devices(devs, btrfs_options(opts.btrfs_subvolume.as_deref()))
 }
 
 /// Largest accepted |[`OpenOptions::fat_utc_offset_minutes`]|.
@@ -261,6 +303,69 @@ pub fn open_volume_with(
     partition: Option<u32>,
     opts: &OpenOptions,
 ) -> Result<Volume> {
+    let (vol_dev, part, pr) = locate_volume(image, partition)?;
+    let open = backend_for(pr.kind).ok_or_else(|| {
+        FsError::Unsupported(format!(
+            "{}: detected {} but FSBridge has no read backend for it yet (see `fsbridge capabilities`)",
+            vol_dev.describe(),
+            pr.kind.name()
+        ))
+    })?;
+    if opts.has_btrfs() && pr.kind != FsKind::Btrfs {
+        return Err(FsError::InvalidPath(format!(
+            "{}: Btrfs device/subvolume options given, but the volume is {}",
+            vol_dev.describe(),
+            pr.kind.name()
+        )));
+    }
+    let fat_opts = fsbridge_fat::FatOptions {
+        utc_offset_minutes: opts.fat_utc_offset_minutes,
+    };
+    let reader: Arc<dyn FilesystemReader> = match pr.kind {
+        FsKind::Fat12 | FsKind::Fat16 | FsKind::Fat32 => {
+            Arc::new(fsbridge_fat::FatFs::open_with(vol_dev.clone(), fat_opts)?)
+        }
+        FsKind::Exfat => Arc::new(fsbridge_fat::ExfatFs::open_with(vol_dev.clone(), fat_opts)?),
+        FsKind::Btrfs if opts.has_btrfs() => Arc::new(open_btrfs(vol_dev.clone(), opts)?),
+        _ => open(vol_dev.clone())?,
+    };
+    Ok(Volume {
+        reader,
+        kind: pr.kind,
+        probe: pr,
+        partition: part,
+        device: vol_dev.describe(),
+    })
+}
+
+/// Subvolumes and snapshots of the Btrfs volume of an image/device (with
+/// the extra member devices and selected root of `opts`), plus the member
+/// devices found.
+pub fn btrfs_subvolumes(
+    image: &Path,
+    partition: Option<u32>,
+    opts: &OpenOptions,
+) -> Result<(
+    Vec<fsbridge_btrfs::SubvolumeInfo>,
+    Vec<fsbridge_btrfs::DeviceInfo>,
+)> {
+    let (vol_dev, _, pr) = locate_volume(image, partition)?;
+    if pr.kind != FsKind::Btrfs {
+        return Err(FsError::Unsupported(format!(
+            "{}: subvolumes exist only on Btrfs (this volume is {})",
+            vol_dev.describe(),
+            pr.kind.name()
+        )));
+    }
+    let fs = open_btrfs(vol_dev, opts)?;
+    Ok((fs.subvolume_list()?, fs.devices().to_vec()))
+}
+
+/// Select the volume device of an image (partition) and probe it.
+fn locate_volume(
+    image: &Path,
+    partition: Option<u32>,
+) -> Result<(DeviceRef, Option<u32>, ProbeResult)> {
     let dev = open_device(image)?;
     let table = discover(dev.as_ref()).map_err(|e| FsError::corrupt(e.to_string()))?;
     let (vol_dev, part) = match (partition, table.kind) {
@@ -329,30 +434,7 @@ pub fn open_volume_with(
             vol_dev.describe()
         ))
     })?;
-    let open = backend_for(pr.kind).ok_or_else(|| {
-        FsError::Unsupported(format!(
-            "{}: detected {} but FSBridge has no read backend for it yet (see `fsbridge capabilities`)",
-            vol_dev.describe(),
-            pr.kind.name()
-        ))
-    })?;
-    let fat_opts = fsbridge_fat::FatOptions {
-        utc_offset_minutes: opts.fat_utc_offset_minutes,
-    };
-    let reader: Arc<dyn FilesystemReader> = match pr.kind {
-        FsKind::Fat12 | FsKind::Fat16 | FsKind::Fat32 => {
-            Arc::new(fsbridge_fat::FatFs::open_with(vol_dev.clone(), fat_opts)?)
-        }
-        FsKind::Exfat => Arc::new(fsbridge_fat::ExfatFs::open_with(vol_dev.clone(), fat_opts)?),
-        _ => open(vol_dev.clone())?,
-    };
-    Ok(Volume {
-        reader,
-        kind: pr.kind,
-        probe: pr,
-        partition: part,
-        device: vol_dev.describe(),
-    })
+    Ok((vol_dev, part, pr))
 }
 
 /// Open a location as a reader plus the path within it.
@@ -450,6 +532,18 @@ pub fn detection_only(fs: &str, note: &str) -> Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn btrfs_subvol_selector() {
+        let o = btrfs_options(Some("256"));
+        assert_eq!((o.subvolume, o.subvolume_path), (Some(256), None));
+        for p in ["/256", "snaps/daily", "/", "", "99999999999999999999999"] {
+            let o = btrfs_options(Some(p));
+            assert_eq!((o.subvolume, o.subvolume_path.as_deref()), (None, Some(p)));
+        }
+        let o = btrfs_options(None);
+        assert_eq!((o.subvolume, o.subvolume_path), (None, None));
+    }
     #[test]
     fn parse_locations() {
         let d = tempfile::tempdir().unwrap();

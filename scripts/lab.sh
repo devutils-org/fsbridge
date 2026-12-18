@@ -25,6 +25,8 @@ if [ $QUICK = 0 ]; then
     cargo test -q --release -p fsbridge-ntfs --test ntfs_features -- --ignored
     step "Btrfs, XFS, HFS+ against btrfs restore, xfs_db, hfsfuse/TSK (Docker)"
     cargo test -q --release -p fsbridge-btrfs --test lab_btrfs -- --ignored
+    step "Btrfs multi-device (RAID1/10/0/1C3, degraded, damaged mirrors) and subvolumes against the kernel (Docker)"
+    cargo test -q --release -p fsbridge-btrfs --test lab_btrfs_multidev -- --ignored
     cargo test -q --release -p fsbridge-xfs --test lab_xfs -- --ignored
     cargo test -q --release -p fsbridge-hfsplus -- --include-ignored --skip fold_matches_reference_table
     step "APFS against libfsapfs (macOS-written dfvfs image, Docker + network)"

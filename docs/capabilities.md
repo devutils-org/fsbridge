@@ -35,7 +35,7 @@
 - **hfsplus** / hard_links: file (iNode) and directory (dir_) hard links resolved per TN1150; each path through a directory hard link is a separate directory node (file id = target folder), so a copy duplicates its content (Time Machine backups grow accordingly) and a link to its own ancestor is reported as a cycle; validated with hfsfuse on an edited volume only, not on hard links written by macOS
 - **hfsplus** / extended_attributes: attributes B-tree (inline and fork data, "user." prefix added unless already present and unambiguous), Finder info and resource fork exposed as user.* xattrs; at most 64 MiB per value and 128 MiB per file; values sharing blocks refused as corrupt; fork-data attributes validated on an edited volume only
 - **hfsplus** / compression: decmpfs decompressed transparently: types 1, 3/4 (zlib), 7/8 (LZVN), 9/10 (stored, 0xCC marker), 11/12 (LZFSE); types 5 (sparse), 13/14 (LZBITMAP) and unknown types refused; validated on crafted volumes only (no macOS-written compressed fixture)
-- **btrfs** / file_reading: single-device volumes with SINGLE/DUP profiles only; RAID0/10/5/6 and multi-device volumes refused
+- **btrfs** / file_reading: SINGLE, DUP, RAID1/1C3/1C4, RAID0, RAID10 (multi-device: every member given, or degraded while a complete copy remains); RAID5/6 refused
 - **btrfs** / acl: POSIX ACLs exposed as system.posix_acl_* xattrs (stored by btrfs in the Linux VFS format)
 - **xfs** / directory_listing: all directory formats listed from their data blocks; lookups are linear and exact-match (ascii-ci volumes are not folded)
 - **xfs** / file_reading: files on the realtime device are refused
@@ -62,12 +62,13 @@
 - **hfsplus** : HFS standard volumes refused; HFS+ in an HFS wrapper or an Apple Partition Map is found
 - **hfsplus** : device numbers decoded with the macOS dev_t layout (8-bit major)
 - **hfsplus** : names stored with ':' or U+2400 next to a '/' or NUL twin (crafted or foreign volumes only) make that folder's listing fail (Unsupported)
-- **btrfs** : superblock, tree block and file data checksums verified (crc32c, xxhash64, sha256, blake2b); DUP copies used as fallback
+- **btrfs** : superblock, tree block and file data checksums verified (crc32c, xxhash64, sha256, blake2b); DUP/RAID1/RAID10 copies used as fallback (sector by sector for file data)
+- **btrfs** : multi-device volumes: members matched by fsid/devid/device uuid; stale members (older generation) left out; a missing member is accepted only if every chunk keeps a complete copy (reported as degraded)
 - **btrfs** : file data of inodes without NODATASUM must have checksums: a sector missing from the checksum tree is refused as corrupt (as the kernel does); NODATASUM files are read unverified
 - **btrfs** : tree blocks must carry the generation and owner their parent records (stale or misdirected writes refused, other DUP copy tried)
 - **btrfs** : superblock mirrors used only when the primary has the btrfs magic but is damaged, and only with the same fsid and generation
 - **btrfs** : zlib, LZO and zstd compressed extents decompressed (inline and regular)
-- **btrfs** : the default subvolume is the root; nested subvolumes and snapshots appear as directories (subvolume ids selectable via options)
+- **btrfs** : the default subvolume is the root; nested subvolumes and snapshots appear as directories; another subvolume or snapshot can be chosen by id or path
 - **btrfs** : the tree log is never replayed (read-only)
 - **btrfs** : extent-tree-v2, raid-stripe-tree, zoned and metadump images refused
 - **xfs** : the log is never replayed (read-only); a dirty log (unclean unmount) is reported as a volume warning

@@ -62,6 +62,7 @@ jobs:
         lab:
           - "-p fsbridge-ntfs --test ntfs_features -- --ignored"
           - "-p fsbridge-btrfs --test lab_btrfs -- --ignored"
+          - "-p fsbridge-btrfs --test lab_btrfs_multidev -- --ignored"
           - "-p fsbridge-xfs --test lab_xfs -- --ignored"
           - "-p fsbridge-hfsplus -- --include-ignored --skip fold_matches_reference_table"
           - "-p fsbridge-apfs -- --include-ignored"
@@ -72,6 +73,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - if: contains(matrix.lab, 'fsbridge-apfs')
         run: scripts/fetch-apfs-fixtures.sh --oracle
+      # Multi-device volumes can only be populated through the kernel driver
+      # (mkfs.btrfs --rootdir is single-device): load btrfs on this
+      # throw-away runner explicitly, as lab-foreign does for vfat/exfat.
+      - if: contains(matrix.lab, 'lab_btrfs_multidev')
+        run: sudo modprobe btrfs && grep -w btrfs /proc/filesystems
       - run: cargo test --release ${{ matrix.lab }}
         # The btrfs kernel cross-check would auto-load the btrfs module on the
         # runner: the lab refuses that by design, so CI skips that step only.

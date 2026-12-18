@@ -517,6 +517,7 @@ dependencies = [
  "fsbridge-probe",
  "fsbridge-testkit",
  "fsbridge-transfer",
+ "miniz_oxide",
  "serde",
  "serde_json",
  "tempfile",

@@ -27,7 +27,7 @@ $ fsbridge mount disque.img@2:/ /mnt/x                       # FUSE, ro,nosuid,n
 | NTFS | ✅ dont LZNT1, creux, recherche insensible à la casse ; ⚠️ EFS refusé, ACL non traduites | ntfs-3g, ntfsinfo |
 | APFS | ⚠️ partielle : volumes non chiffrés ; decmpfs décodé (sauf types 5, 13/14) | images macOS (dfvfs) + libfsapfs ; oracle macOS petit |
 | HFS+ / HFSX | ⚠️ partielle : decmpfs décodé (sauf types 5, 13/14) | xorriso, mkfs.hfsplus, dfvfs ; hfsfuse + Sleuth Kit |
-| Btrfs | ✅ un périphérique (SINGLE/DUP), zlib/lzo/zstd, sous-volumes | `btrfs restore`, `btrfs check` |
+| Btrfs | ✅ SINGLE/DUP, multi-périphériques RAID1/1C3/1C4/RAID0/RAID10 (dégradé tant qu'une copie reste ; ⚠️ RAID5/6 refusé), zlib/lzo/zstd, sous-volumes et instantanés au choix | `btrfs restore`, `btrfs check`, pilote noyau (montage lecture seule) |
 | XFS | ✅ v4/v5, tous formats de répertoires et d'attributs ; ⚠️ temps réel refusé | `xfs_db rdump`, `xfs_repair -n`, `getfattr` |
 | ZFS, ReFS | ❌ détection seule | — |
 | Hôte (Linux) | lecture + écriture | tests de transfert |
