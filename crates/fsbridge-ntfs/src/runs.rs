@@ -69,6 +69,34 @@ impl RunsBuilder {
     }
 }
 
+/// First VCN past the run list (number of clusters it maps).
+pub fn end_vcn(runs: &[Run]) -> u64 {
+    runs.last().map_or(0, |r| r.vcn.saturating_add(r.len))
+}
+
+/// Checks that the run list maps every cluster holding valid data: the
+/// first `ceil(valid / cluster)` clusters, rounded up to whole compression
+/// units of `unit` clusters for a compressed stream (`unit` = 1 otherwise).
+/// A shorter list (truncated mapping pairs) is corruption: reporting the
+/// unmapped tail as a hole would turn lost data into silent zeros.
+pub fn check_coverage(runs: &[Run], cluster: u64, unit: u64, valid: u64) -> Result<(), String> {
+    if cluster == 0 || unit == 0 {
+        return Err("zero cluster or compression unit size".into());
+    }
+    let need = valid
+        .div_ceil(cluster)
+        .div_ceil(unit)
+        .checked_mul(unit)
+        .ok_or("valid data length overflows the VCN space")?;
+    let have = end_vcn(runs);
+    if have < need {
+        return Err(format!(
+            "data runs map {have} clusters but the valid data length ({valid} bytes) needs {need}"
+        ));
+    }
+    Ok(())
+}
+
 fn push_merged(out: &mut Vec<(u64, u64)>, start: u64, end: u64) {
     if end <= start {
         return;
@@ -232,6 +260,25 @@ mod tests {
         assert_eq!(l(3), UnitLayout::Compressed(vec![(300, 3)]));
         assert!(map_range(&r, 4 * 16, 16).is_none());
         assert!(unit_layout(&[(None, 3), (Some(1), 13)]).is_err());
+    }
+
+    #[test]
+    fn coverage() {
+        let r = build(&[(2, Some(10)), (3, None), (1, Some(100))]);
+        assert_eq!(end_vcn(&r), 6);
+        assert_eq!(end_vcn(&[]), 0);
+        assert!(check_coverage(&r, 4096, 1, 6 * 4096).is_ok());
+        assert!(check_coverage(&r, 4096, 1, 6 * 4096 + 1).is_err());
+        assert!(check_coverage(&[], 4096, 1, 0).is_ok());
+        assert!(check_coverage(&[], 4096, 1, 1).is_err());
+        // Compressed: whole units must be mapped.
+        let r = build(&[(5, Some(100)), (11, None), (3, Some(300))]);
+        assert!(check_coverage(&r, 4096, 16, 16 * 4096).is_ok());
+        assert!(check_coverage(&r, 4096, 16, 16 * 4096 + 1).is_err());
+        let r = build(&[(5, Some(100)), (11, None), (3, Some(300)), (13, None)]);
+        assert!(check_coverage(&r, 4096, 16, 17 * 4096).is_ok());
+        assert!(check_coverage(&r, 4096, 16, u64::MAX).is_err());
+        assert!(check_coverage(&r, 0, 16, 1).is_err());
     }
 
     #[test]

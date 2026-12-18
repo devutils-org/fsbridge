@@ -403,7 +403,115 @@ fn compression_sparse_and_case_match_ntfs3g() {
     for (img, big) in [("ntfs-feat.img", true), ("ntfs-feat-small.img", false)] {
         check_image(&out.join(img), &src, big);
     }
+    truncated_runs_are_refused(&out.join("ntfs-feat-small.img"));
+    compressed_runs_decoded_once(&out.join("ntfs-feat.img"));
     mutation_fuzz(&out.join("ntfs-feat-small.img"));
+}
+
+/// Byte offset (in the image) of the first mapping-pair byte of the
+/// unnamed non-resident `$DATA` of MFT record `rec`, as `(record start,
+/// offset in record)`. Applies fixups on a copy to parse.
+fn data_mapping_pairs(img: &[u8], rec: u64) -> Option<(usize, usize)> {
+    let cluster = u64::from(u16::from_le_bytes([img[11], img[12]])) * u64::from(img[13]);
+    let mft = u64::from_le_bytes(img[0x30..0x38].try_into().unwrap()) * cluster;
+    let rs = 1usize << (256 - usize::from(img[0x40]));
+    let start = (mft as usize) + rec as usize * rs;
+    let mut r = img[start..start + rs].to_vec();
+    assert_eq!(&r[0..4], b"FILE");
+    let usa = usize::from(u16::from_le_bytes([r[4], r[5]]));
+    let cnt = usize::from(u16::from_le_bytes([r[6], r[7]]));
+    for i in 1..cnt {
+        r[i * 512 - 2] = r[usa + 2 * i];
+        r[i * 512 - 1] = r[usa + 2 * i + 1];
+    }
+    let mut a = usize::from(u16::from_le_bytes([r[0x14], r[0x15]]));
+    while a + 0x40 <= rs {
+        let ty = u32::from_le_bytes(r[a..a + 4].try_into().unwrap());
+        let len = u32::from_le_bytes(r[a + 4..a + 8].try_into().unwrap()) as usize;
+        if ty == 0xFFFF_FFFF || len == 0 {
+            return None;
+        }
+        if ty == 0x80 && r[a + 8] == 1 && r[a + 9] == 0 {
+            let mp = usize::from(u16::from_le_bytes([r[a + 0x20], r[a + 0x21]]));
+            return Some((start, a + mp));
+        }
+        a += len;
+    }
+    None
+}
+
+/// Set byte `off` of the (fixed-up) record at `start` to `v`, going through
+/// the update sequence array when the byte sits at a sector end.
+fn poke_record(img: &mut [u8], start: usize, off: usize, v: u8) {
+    if off % 512 >= 510 {
+        let usa = usize::from(u16::from_le_bytes([img[start + 4], img[start + 5]]));
+        img[start + usa + 2 * (off / 512 + 1) + off % 512 - 510] = v;
+    } else {
+        img[start + off] = v;
+    }
+}
+
+/// A run list that ends before the valid data length (truncated mapping
+/// pairs) must make `data_ranges` fail: reporting the missing tail as a hole
+/// would let the copier write zeros where data was lost, while `read_at`
+/// reports the corruption.
+fn truncated_runs_are_refused(img: &Path) {
+    let base = std::fs::read(img).unwrap();
+    let infos =
+        parse_ntfsinfo(&std::fs::read_to_string(img.with_extension("img.ntfsinfo")).unwrap());
+    let fs = open(img);
+    let tree = walk(&fs);
+    let (mut checked, mut compressed) = (0, 0);
+    for (path, info) in &infos {
+        let Some(&node) = tree.get(path.as_str()) else {
+            continue;
+        };
+        if info.resident || info.init_size == 0 || info.runs.iter().all(|r| r.1.is_none()) {
+            continue;
+        }
+        let Some((start, mp)) = data_mapping_pairs(&base, node) else {
+            continue;
+        };
+        let mut data = base.clone();
+        poke_record(&mut data, start, mp, 0); // run list now ends at once
+        let dev: DeviceRef = Arc::new(MemDevice::new(data));
+        let fs = NtfsFs::open(dev).unwrap();
+        let got = fs.data_ranges(node);
+        assert!(
+            matches!(got, Err(fsbridge_core::FsError::Corrupt(_))),
+            "{path}: truncated run list must be corrupt, got {got:?}"
+        );
+        let mut b = vec![0u8; 4096];
+        assert!(fs.read_at(node, 0, &mut b).is_err(), "{path}: read_at");
+        checked += 1;
+        compressed += usize::from(info.flags & 1 != 0);
+    }
+    eprintln!(
+        "truncated run lists: {checked} files ({compressed} compressed) refused by data_ranges and read_at"
+    );
+    assert!(checked >= 8 && compressed >= 4, "{checked} {compressed}");
+}
+
+/// Reading a compressed file in many chunks decodes its run list once.
+fn compressed_runs_decoded_once(img: &Path) {
+    let fs = open(img);
+    let tree = walk(&fs);
+    let node = tree["comp/big_text.txt"];
+    let md = fs.metadata(node).unwrap();
+    assert!(md.size > 1 << 20);
+    let before = fs.runs_decoded();
+    let mut buf = vec![0u8; 8192];
+    let mut off = 0;
+    while off < md.size {
+        off += fs.read_at(node, off, &mut buf).unwrap() as u64;
+    }
+    let _ = fs.data_ranges(node).unwrap();
+    let n = fs.runs_decoded() - before;
+    eprintln!(
+        "comp/big_text.txt: {} chunked reads, run list decoded {n} time(s)",
+        md.size.div_ceil(8192)
+    );
+    assert_eq!(n, 1);
 }
 
 fn read_sha(p: &Path) -> BTreeMap<String, String> {
@@ -631,6 +739,7 @@ fn mutation_fuzz(img: &Path) {
     }
     let mut rng = Rng(0xDEAD_BEEF_1234_5678);
     let (mut opened, mut errors, mut bytes_read) = (0usize, 0usize, 0u64);
+    let (mut hole_checks, mut hole_bad) = (0usize, Vec::<String>::new());
     let t0 = std::time::Instant::now();
     for it in 0..iters {
         let mut data = base.clone();
@@ -675,7 +784,13 @@ fn mutation_fuzz(img: &Path) {
                 match md.file_type {
                     FileType::Directory if depth < 16 => stack.push((e.node, depth + 1)),
                     FileType::Regular => {
-                        errors += usize::from(r.data_ranges(e.node).is_err());
+                        match r.data_ranges(e.node) {
+                            Err(_) => errors += 1,
+                            Ok(ranges) => {
+                                hole_bad.extend(check_holes(r, e.node, md.size, ranges.as_deref()));
+                                hole_checks += 1;
+                            }
+                        }
                         let mut buf = vec![0u8; 1 << 20];
                         let mut off = 0u64;
                         while off < md.size.min(16 << 20) {
@@ -715,4 +830,57 @@ fn mutation_fuzz(img: &Path) {
         ours.len()
     );
     assert!(ours.is_empty(), "panics in fsbridge-ntfs: {ours:#?}");
+    eprintln!("mutation fuzz: holes checked for {hole_checks} files");
+    assert!(
+        hole_bad.is_empty(),
+        "holes reported by data_ranges that do not read as zeros: {hole_bad:#?}"
+    );
+}
+
+/// The copier writes zeros for every byte outside `data_ranges` without
+/// reading it: those bytes must read back as zeros, without error (else
+/// data or a corruption report would be silently lost). Checks the first
+/// 16 MiB.
+fn check_holes(
+    r: &dyn FilesystemReader,
+    node: NodeId,
+    size: u64,
+    ranges: Option<&[(u64, u64)]>,
+) -> Vec<String> {
+    let Some(ranges) = ranges else {
+        return Vec::new();
+    };
+    let size = size.min(16 << 20);
+    let mut holes = Vec::new();
+    let mut pos = 0u64;
+    for &(s, l) in ranges {
+        if s > pos {
+            holes.push((pos, s.min(size)));
+        }
+        pos = pos.max(s.saturating_add(l));
+    }
+    if pos < size {
+        holes.push((pos, size));
+    }
+    let mut bad = Vec::new();
+    let mut buf = vec![0u8; 1 << 16];
+    for (s, e) in holes {
+        let mut off = s;
+        while off < e {
+            let n = ((e - off) as usize).min(buf.len());
+            match r.read_at(node, off, &mut buf[..n]) {
+                Ok(0) => break,
+                Ok(k) if buf[..k].iter().all(|&b| b == 0) => off += k as u64,
+                Ok(_) => {
+                    bad.push(format!("node {node}: non-zero bytes in hole at {off}"));
+                    break;
+                }
+                Err(err) => {
+                    bad.push(format!("node {node}: hole at {off} fails to read: {err}"));
+                    break;
+                }
+            }
+        }
+    }
+    bad
 }

@@ -185,6 +185,49 @@ pub struct NtfsFs {
     version: String,
     /// `$UpCase`: uppercase of every UTF-16 code unit (case-insensitive names).
     upcase: Vec<u16>,
+    /// Number of run lists decoded so far (see [`NtfsFs::runs_decoded`]).
+    runs_decoded: std::sync::atomic::AtomicU64,
+    /// Recently decoded run lists, keyed by (record, stream name): the
+    /// copier reads a file in many chunks and each compressed read needs
+    /// the whole list (the volume is read-only, so entries never go stale).
+    runs_cache: std::sync::Mutex<RunsCache>,
+}
+
+/// Small most-recently-used cache of decoded run lists. Bounded both in
+/// entries and in total runs held, so a hostile image cannot make it grow
+/// past one maximal list.
+#[derive(Default)]
+struct RunsCache {
+    entries: Vec<(NodeId, String, Arc<Vec<Run>>)>,
+}
+
+impl RunsCache {
+    const MAX_ENTRIES: usize = 8;
+
+    fn get(&mut self, node: NodeId, stream: &str) -> Option<Arc<Vec<Run>>> {
+        let i = self
+            .entries
+            .iter()
+            .position(|(n, s, _)| *n == node && s == stream)?;
+        let e = self.entries.remove(i);
+        let runs = e.2.clone();
+        self.entries.push(e);
+        Some(runs)
+    }
+
+    fn insert(&mut self, node: NodeId, stream: &str, runs: Arc<Vec<Run>>) {
+        self.entries
+            .retain(|(n, s, _)| !(*n == node && s == stream));
+        let held =
+            |e: &[(NodeId, String, Arc<Vec<Run>>)]| e.iter().map(|x| x.2.len()).sum::<usize>();
+        while !self.entries.is_empty()
+            && (self.entries.len() >= Self::MAX_ENTRIES
+                || held(&self.entries).saturating_add(runs.len()) > runs::MAX_RUNS)
+        {
+            self.entries.remove(0);
+        }
+        self.entries.push((node, stream.to_owned(), runs));
+    }
 }
 
 /// Raw fields of a non-resident attribute header (not exposed by `ntfs`).
@@ -199,6 +242,13 @@ struct NonResHeader {
 impl NtfsFs {
     pub fn open(dev: DeviceRef) -> Result<Self> {
         guard("open", 0, || Self::open_inner(dev))
+    }
+
+    /// How many times a data run list was decoded from the MFT (a
+    /// diagnostic for tests: chunked reads of one stream must reuse it).
+    #[doc(hidden)]
+    pub fn runs_decoded(&self) -> u64 {
+        self.runs_decoded.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn open_inner(dev: DeviceRef) -> Result<Self> {
@@ -247,6 +297,8 @@ impl NtfsFs {
             warnings,
             version,
             upcase,
+            runs_decoded: Default::default(),
+            runs_cache: Default::default(),
         })
     }
 
@@ -401,6 +453,8 @@ impl NtfsFs {
         f: &NtfsFile<'_>,
         a: &ntfs::NtfsAttribute<'_, '_>,
     ) -> Result<Vec<Run>> {
+        self.runs_decoded
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let cs = u64::from(self.ntfs.cluster_size());
         let mut b = RunsBuilder::default();
         let push_all = |b: &mut RunsBuilder,
@@ -462,6 +516,24 @@ impl NtfsFs {
             }
         }
         Ok(b.finish())
+    }
+
+    /// [`Self::collect_runs`] through the per-(record, stream) cache.
+    fn cached_runs(
+        &self,
+        io: &mut DevIo<'_>,
+        node: NodeId,
+        stream: &str,
+        f: &NtfsFile<'_>,
+        a: &ntfs::NtfsAttribute<'_, '_>,
+    ) -> Result<Arc<Vec<Run>>> {
+        let lock = || self.runs_cache.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(r) = lock().get(node, stream) {
+            return Ok(r);
+        }
+        let runs = Arc::new(self.collect_runs(io, f, a)?);
+        lock().insert(node, stream, runs.clone());
+        Ok(runs)
     }
 
     /// Compression unit size in clusters for a compressed attribute, or an
@@ -579,7 +651,7 @@ impl NtfsFs {
             match hdr {
                 Some(h) if a.flags().contains(NtfsAttributeFlags::COMPRESSED) => {
                     let unit = self.unit_clusters(&h)?;
-                    let runs = self.collect_runs(&mut io, &f, &a)?;
+                    let runs = self.cached_runs(&mut io, node, stream, &f, &a)?;
                     self.read_compressed(&runs, unit, offset, &mut buf[..from_disk])?;
                 }
                 _ => {
@@ -795,16 +867,23 @@ impl NtfsFs {
         }
         let len = a.value_length();
         let hdr = self.nonres_header(&f, &a, len)?;
-        let runs = self.collect_runs(&mut io, &f, &a)?;
+        let runs = self.cached_runs(&mut io, node, "", &f, &a)?;
         let cs = u64::from(self.ntfs.cluster_size());
-        Ok(Some(
-            if a.flags().contains(NtfsAttributeFlags::COMPRESSED) {
-                let unit = self.unit_clusters(&hdr)?;
-                runs::compressed_ranges(&runs, cs, unit, hdr.init)
-            } else {
-                runs::allocated_ranges(&runs, cs, hdr.init)
-            },
-        ))
+        let compressed = a.flags().contains(NtfsAttributeFlags::COMPRESSED);
+        let unit = if compressed {
+            self.unit_clusters(&hdr)?
+        } else {
+            1
+        };
+        // Every byte outside the returned ranges is written as a hole
+        // without being read, so the runs must map all the valid data.
+        runs::check_coverage(&runs, cs, unit, hdr.init)
+            .map_err(|e| FsError::corrupt(format!("ntfs: record {node}: {e}")))?;
+        Ok(Some(if compressed {
+            runs::compressed_ranges(&runs, cs, unit, hdr.init)
+        } else {
+            runs::allocated_ranges(&runs, cs, hdr.init)
+        }))
     }
 
     /// Calls `visit(entry, name units)` for every listed entry of a
@@ -1118,6 +1197,38 @@ mod tests {
         ] {
             assert_eq!(wtf8_to_utf16(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn runs_cache_is_bounded() {
+        let run = |n: usize| {
+            Arc::new(vec![
+                Run {
+                    vcn: 0,
+                    len: 1,
+                    lcn: None
+                };
+                n
+            ])
+        };
+        let mut c = RunsCache::default();
+        for i in 0..20 {
+            c.insert(i, "", run(1));
+        }
+        assert_eq!(c.entries.len(), RunsCache::MAX_ENTRIES);
+        assert!(c.get(19, "").is_some() && c.get(0, "").is_none());
+        assert!(c.get(19, "ads").is_none());
+        // Most recently used survives; total runs never exceed MAX_RUNS.
+        c.get(12, "").unwrap();
+        c.insert(100, "", run(runs::MAX_RUNS));
+        assert_eq!(c.entries.len(), 1);
+        c.insert(101, "", run(1));
+        assert_eq!(c.entries.len(), 1);
+        assert!(c.get(101, "").is_some() && c.get(100, "").is_none());
+        // Re-inserting a key replaces it.
+        c.insert(101, "", run(3));
+        assert_eq!(c.entries.len(), 1);
+        assert_eq!(c.get(101, "").unwrap().len(), 3);
     }
 
     proptest! {
