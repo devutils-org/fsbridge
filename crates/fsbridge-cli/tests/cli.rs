@@ -201,7 +201,7 @@ fn cli_end_to_end() {
         String::from_utf8_lossy(&o.stdout)
     );
     assert!(!dry.exists());
-    // capabilities JSON lists ext4 as readable and NTFS as detection-only.
+    // capabilities JSON: ext4 full, NTFS partial (honest), APFS detection-only.
     let o = fsb().args(["--json", "capabilities"]).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert!(v
@@ -213,5 +213,10 @@ fn cli_end_to_end() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|c| c["filesystem"] == "ntfs" && c["file_reading"]["status"] == "no"));
+        .any(|c| c["filesystem"] == "ntfs" && c["file_reading"]["status"] == "partial"));
+    assert!(v
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["filesystem"] == "apfs" && c["file_reading"]["status"] == "no"));
 }

@@ -1,0 +1,17 @@
+[package]
+name = "fsbridge-ntfs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Read-only NTFS backend for FSBridge (on top of the pure-Rust `ntfs` crate)"
+
+[dependencies]
+fsbridge-block.workspace = true
+fsbridge-core.workspace = true
+ntfs = "0.4"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -59,7 +59,7 @@ fn set_mtime(p: &Path, secs: i64, nanos: i64) {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
     let t = libc::timespec {
-        tv_sec: secs as libc::time_t,
+        tv_sec: secs as _,
         tv_nsec: nanos as _,
     };
     let times = [t, t];

@@ -207,6 +207,7 @@ pub fn backend_for(kind: FsKind) -> Option<OpenFn> {
             Some(|d| Ok(Arc::new(fsbridge_fat::FatFs::open(d)?)))
         }
         FsKind::Exfat => Some(|d| Ok(Arc::new(fsbridge_fat::ExfatFs::open(d)?))),
+        FsKind::Ntfs => Some(|d| Ok(Arc::new(fsbridge_ntfs::NtfsFs::open(d)?))),
         _ => None,
     }
 }
@@ -331,9 +332,9 @@ pub fn all_capabilities() -> Vec<Capabilities> {
         fsbridge_ext4::ext4_capabilities(),
         fsbridge_fat::fat::fat_capabilities(),
         fsbridge_fat::exfat::exfat_capabilities(),
+        fsbridge_ntfs::ntfs_capabilities(),
     ];
     for (fs, note) in [
-        ("ntfs", "detection only; read backend planned (P1)"),
         (
             "apfs",
             "detection only (container); read backend planned (P1)",

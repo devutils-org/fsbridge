@@ -6,14 +6,24 @@
 # exfat.img file; no other block device is touched and nothing is mounted in
 # the host mount namespace.
 #
-# usage: scripts/make-foreign-fixtures.sh <dataset-dir> <out-dir>
+# usage: scripts/make-foreign-fixtures.sh <fat-safe-dataset> <out-dir> [<full-dataset> <static-fsbridge-lab>]
+#
+# With the optional arguments, also builds ntfs-full.img from the full
+# dataset through ntfs-3g (hard links, symlinks, user xattrs as named
+# streams, sparse files, hostile names) and records what ntfs-3g itself
+# shows for the mounted volume in ntfs-full.oracle.json (an independent
+# reference: same manifest format, different NTFS implementation).
 set -euo pipefail
 SRC=$(realpath "${1:?dataset dir}")
 OUT=$(realpath -m "${2:?out dir}")
+FULL=${3:+$(realpath "$3")}
+LAB=${4:+$(realpath "$4")}
 mkdir -p "$OUT"
+EXTRA=()
+if [ -n "$FULL" ]; then EXTRA=(-v "$FULL":/full:ro -v "$LAB":/lab:ro); fi
 docker run --rm --privileged \
   -e TZ=UTC -e HUID="$(id -u)" -e HGID="$(id -g)" \
-  -v "$SRC":/src:ro -v "$OUT":/out alpine:latest sh -euc '
+  -v "$SRC":/src:ro -v "$OUT":/out "${EXTRA[@]}" alpine:latest sh -euc '
 apk add -q dosfstools exfatprogs mtools ntfs-3g ntfs-3g-progs coreutils util-linux >/dev/null
 export MTOOLS_SKIP_CHECK=1
 cd /out
@@ -39,6 +49,20 @@ cp -r --preserve=timestamps /src/. /mnt/x/ && sync && umount /mnt/x
 losetup -d "$LOOP"
 truncate -s 160M ntfs.img && mkntfs -q -F -f -L FSBN ntfs.img >/dev/null
 mkdir -p /mnt/n && ntfs-3g ntfs.img /mnt/n && cp -r --preserve=timestamps /src/. /mnt/n/ && sync && umount /mnt/n
-chown "$HUID:$HGID" /out/*.img
+# Small NTFS image for mutation fuzzing.
+rm -f ntfs-small.img; truncate -s 4M ntfs-small.img && mkntfs -q -F -f -c 1024 -L FSBS ntfs-small.img >/dev/null
+ntfs-3g ntfs-small.img /mnt/n && cp -r --preserve=timestamps /src/text /src/small /src/unicode /mnt/n/ && sync && umount /mnt/n
+if [ -d /full ]; then
+  rm -f ntfs-full.img ntfs-full.oracle.json ntfs-full.cp.log
+  truncate -s 256M ntfs-full.img && mkntfs -q -F -f -L FSBFULL ntfs-full.img >/dev/null
+  ntfs-3g -o streams_interface=xattr ntfs-full.img /mnt/n
+  # Unrepresentable entries (non-UTF-8 names, ownership...) fail here; the
+  # oracle below records what really landed on the volume.
+  cp -a --sparse=always /full/. /mnt/n/ 2> ntfs-full.cp.log || true
+  sync
+  /lab manifest /mnt/n > ntfs-full.oracle.json
+  umount /mnt/n
+fi
+chown "$HUID:$HGID" /out/*
 ls -la /out
 '
