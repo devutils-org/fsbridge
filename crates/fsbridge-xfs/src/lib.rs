@@ -12,7 +12,15 @@
 //! directory data blocks, attribute leaf/node/remote blocks, remote
 //! symlink blocks), together with the owner/UUID/block-number self checks.
 //!
-//! Not supported: files on the realtime device are refused, the log is
+//! Realtime files (`XFS_DIFLAG_REALTIME`) are read from the realtime
+//! section: an external realtime device given to [`XfsFs::open_with_rt`]
+//! (classic format, any realtime extent size, or realtime groups with their
+//! segmented block numbers and checked realtime superblock), or the
+//! internal realtime section of a zoned volume. Without the realtime
+//! device, those files are refused with an explicit error and every other
+//! file reads normally.
+//!
+//! Not supported: realtime groups with LBA gaps (`zone_gaps`), the log is
 //! **never replayed** (a dirty log, i.e. a volume that was not cleanly
 //! unmounted, is detected and reported as a warning), directory hash indexes (leaf/node blocks) are not
 //! read (names are listed from data blocks and looked up linearly), quota
@@ -29,7 +37,7 @@ mod inode;
 mod log;
 mod sb;
 
-use bmap::Extent;
+use bmap::{Extent, Space};
 use fsbridge_block::{BlockDeviceExt, CachedDevice, DeviceRef};
 use fsbridge_core::{
     caps::NameRules, Capabilities, DirEntry, FileType, FilesystemReader, FsError, FsName, Metadata,
@@ -107,8 +115,17 @@ impl ExtentCache {
     }
 }
 
+/// Where the realtime section is read from.
+struct RtSection {
+    dev: DeviceRef,
+    /// Byte offset of realtime block 0 on `dev` (non-zero only for an
+    /// internal realtime section, which lives on the data device).
+    base: u64,
+}
+
 pub struct XfsFs {
     dev: DeviceRef,
+    rt: Option<RtSection>,
     sb: sb::Superblock,
     opts: XfsOptions,
     warnings: Vec<String>,
@@ -130,6 +147,18 @@ impl XfsFs {
     }
 
     pub fn open_with(dev: DeviceRef, opts: XfsOptions) -> Result<Self> {
+        Self::open_with_rt(dev, None, opts)
+    }
+
+    /// Open a volume together with its external realtime device (`rtdev`,
+    /// the image given to `mkfs.xfs -r rtdev=` / `mount -o rtdev=`).
+    ///
+    /// Without it (`rt = None`), files stored on an external realtime
+    /// section are refused with an explicit error while every other file
+    /// reads normally. An internal realtime section (zoned volumes with
+    /// `rtstart`) is read from `dev` itself; giving a realtime device for a
+    /// volume without an external realtime section is an error.
+    pub fn open_with_rt(dev: DeviceRef, rt: Option<DeviceRef>, opts: XfsOptions) -> Result<Self> {
         let dev: DeviceRef = if opts.cache_pages > 0 {
             Arc::new(CachedDevice::new(dev, 4096, opts.cache_pages))
         } else {
@@ -162,10 +191,7 @@ impl XfsFs {
                 sb.log_incompat
             ));
         }
-        if sb.rblocks > 0 {
-            warnings
-                .push("volume has a realtime section: files stored on it cannot be read".into());
-        }
+        let rt = Self::attach_rt(&dev, &sb, rt, &opts, &mut warnings)?;
         if !sb.is_v5() {
             warnings.push("v4 volume: metadata has no checksums".into());
         }
@@ -186,6 +212,7 @@ impl XfsFs {
         }
         let mut fs = Self {
             dev,
+            rt,
             sb,
             opts,
             warnings,
@@ -198,6 +225,91 @@ impl XfsFs {
             return Err(FsError::corrupt("xfs: root inode is not a directory"));
         }
         Ok(fs)
+    }
+
+    /// Check the realtime device against the superblock and decide where
+    /// the realtime section is read from.
+    fn attach_rt(
+        dev: &DeviceRef,
+        sb: &sb::Superblock,
+        rt: Option<DeviceRef>,
+        opts: &XfsOptions,
+        warnings: &mut Vec<String>,
+    ) -> Result<Option<RtSection>> {
+        let bs = u64::from(sb.block_size);
+        if sb.rblocks == 0 || sb.rtstart != 0 {
+            if rt.is_some() {
+                return Err(FsError::Unsupported(format!(
+                    "xfs: a realtime device was given but the volume has {}",
+                    if sb.rblocks == 0 {
+                        "no realtime section"
+                    } else {
+                        "an internal realtime section (on the data device)"
+                    }
+                )));
+            }
+            if sb.rblocks == 0 {
+                return Ok(None);
+            }
+            // Internal (zoned) realtime section: blocks rtstart.. of the data device.
+            let need = (sb.rtstart + sb.rblocks) * bs;
+            if dev.size() < need {
+                warnings.push(format!(
+                    "device is smaller ({} bytes) than the data and realtime sections ({need} bytes): \
+                     image truncated?",
+                    dev.size()
+                ));
+            }
+            return Ok(Some(RtSection {
+                dev: dev.clone(),
+                base: sb.rtstart * bs,
+            }));
+        }
+        let Some(rt) = rt else {
+            warnings.push(
+                "volume has an external realtime section but no realtime device was given: \
+                 files stored on it cannot be read (give the realtime image too)"
+                    .into(),
+            );
+            return Ok(None);
+        };
+        let need = sb.rblocks * bs;
+        if rt.size() < need {
+            warnings.push(format!(
+                "realtime device is smaller ({} bytes) than the realtime section ({need} bytes): \
+                 image truncated?",
+                rt.size()
+            ));
+        }
+        if sb.has_rtsb() {
+            // The realtime superblock (rtgroups format) ties the device to
+            // the filesystem: check magic, UUIDs and CRC before trusting it.
+            let b = rt.read_vec(0, sb.block_size as usize)?;
+            let bad = |m: &str| {
+                Err(FsError::corrupt(format!(
+                    "xfs: realtime device: {m} (is it the realtime device of this volume?)"
+                )))
+            };
+            if be::u32_at(&b, 0) != sb::XFS_RTSB_MAGIC {
+                return bad("no realtime superblock");
+            }
+            if b.get(24..40) != Some(&sb.uuid[..]) || b.get(40..56) != Some(&sb.meta_uuid[..]) {
+                return bad("realtime superblock UUID does not match the volume");
+            }
+            if !crc::verify(&b, 4) {
+                if opts.verify_checksums {
+                    return bad("realtime superblock checksum mismatch");
+                }
+                warnings.push("realtime superblock checksum mismatch (ignored)".into());
+            }
+        } else {
+            warnings.push(
+                "realtime device has no superblock in this format (no realtime groups): \
+                 that it belongs to this volume cannot be checked"
+                    .into(),
+            );
+        }
+        Ok(Some(RtSection { dev: rt, base: 0 }))
     }
 
     /// Sum the AGF/AGI counters (more accurate than the lazy superblock
@@ -314,11 +426,20 @@ impl XfsFs {
         }
         let fork = inode.fork(kind).unwrap_or(&[]);
         let n = inode.fork_extents(kind);
+        let space = Self::fork_space(inode, kind);
         let ext = match inode.fork_format(kind) {
-            fmt::EXTENTS => bmap::from_fork(&self.sb, fork, n, inode.ino)?,
+            fmt::EXTENTS => bmap::from_fork(&self.sb, fork, n, inode.ino, space)?,
             fmt::BTREE => {
                 let mut read = |lin: u64| self.read_block(lin);
-                bmap::from_btree(&self.sb, fork, n, inode.ino, self.csum_on(), &mut read)?
+                bmap::from_btree(
+                    &self.sb,
+                    fork,
+                    n,
+                    inode.ino,
+                    space,
+                    self.csum_on(),
+                    &mut read,
+                )?
             }
             f => {
                 return Err(FsError::corrupt(format!(
@@ -335,9 +456,60 @@ impl XfsFs {
         Ok(ext)
     }
 
-    /// Fill `buf` from logical byte `offset` of a fork mapped by `ext`.
-    /// Holes and unwritten extents read as zeros if `holes_ok`, else they
-    /// are corruption (metadata blocks must be mapped).
+    /// Address space of the blocks mapped by a fork: the data fork of a
+    /// realtime regular file maps realtime blocks; everything else (its
+    /// attribute fork, its BMBT blocks, other inodes) is on the data device.
+    /// The kernel only ever sets the realtime flag on regular files.
+    fn fork_space(inode: &Inode, kind: ForkKind) -> Space {
+        if kind == ForkKind::Data
+            && inode.flags & flags::REALTIME != 0
+            && inode.file_type() == FileType::Regular
+        {
+            Space::Rt
+        } else {
+            Space::Data
+        }
+    }
+
+    /// Read `buf` at byte `extra` of linear block `lin` of `space`.
+    fn read_space(
+        &self,
+        space: Space,
+        lin: u64,
+        extra: u64,
+        buf: &mut [u8],
+        ino: u64,
+    ) -> Result<()> {
+        match space {
+            Space::Data => {
+                let phys = self.byte_off(lin, extra)?;
+                self.dev.read_at(phys, buf)?;
+            }
+            Space::Rt => {
+                let rt = self.rt.as_ref().ok_or_else(|| Self::no_rt_device(ino))?;
+                if lin >= self.sb.rblocks {
+                    return Err(FsError::corrupt(format!(
+                        "xfs: inode {ino}: block {lin} outside the realtime section"
+                    )));
+                }
+                // The superblock check bounds (rtstart + rblocks) * block size.
+                let phys = rt.base + lin * self.bs() + extra;
+                rt.dev.read_at(phys, buf)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn no_rt_device(ino: u64) -> FsError {
+        FsError::Unsupported(format!(
+            "xfs: inode {ino} stores its data on the realtime device, which was not given \
+             (open the volume with its realtime device image)"
+        ))
+    }
+
+    /// Fill `buf` from logical byte `offset` of a fork mapped by `ext`
+    /// (blocks in `space`). Holes and unwritten extents read as zeros if
+    /// `holes_ok`, else they are corruption (metadata blocks must be mapped).
     fn read_mapped(
         &self,
         ext: &[Extent],
@@ -345,6 +517,7 @@ impl XfsFs {
         buf: &mut [u8],
         holes_ok: bool,
         ino: u64,
+        space: Space,
     ) -> Result<()> {
         let bs = self.bs();
         let mut done = 0usize;
@@ -372,8 +545,7 @@ impl XfsFs {
                         let lin = e.block.checked_add(lblk - e.off).ok_or_else(|| {
                             FsError::corrupt(format!("xfs: inode {ino}: extent overflow"))
                         })?;
-                        let phys = self.byte_off(lin, in_blk)?;
-                        self.dev.read_at(phys, &mut buf[done..done + n])?;
+                        self.read_space(space, lin, in_blk, &mut buf[done..done + n], ino)?;
                     }
                     done += n;
                 }
@@ -400,11 +572,8 @@ impl XfsFs {
     }
 
     fn check_readable(&self, inode: &Inode) -> Result<()> {
-        if inode.flags & flags::REALTIME != 0 {
-            return Err(FsError::Unsupported(format!(
-                "xfs: inode {} stores its data on the realtime device",
-                inode.ino
-            )));
+        if Self::fork_space(inode, ForkKind::Data) == Space::Rt && self.rt.is_none() {
+            return Err(Self::no_rt_device(inode.ino));
         }
         Ok(())
     }
@@ -421,7 +590,8 @@ impl XfsFs {
             // verifier and xfs_repair both reject S_IFREG in local format.
             fmt::EXTENTS | fmt::BTREE => {
                 let ext = self.extents(inode, ForkKind::Data)?;
-                self.read_mapped(&ext, offset, buf, true, inode.ino)?;
+                let space = Self::fork_space(inode, ForkKind::Data);
+                self.read_mapped(&ext, offset, buf, true, inode.ino, space)?;
             }
             fmt::LOCAL => {
                 return Err(FsError::corrupt(format!(
@@ -486,7 +656,7 @@ impl XfsFs {
                 let mut phys_seen = HashSet::new();
                 for d in blocks {
                     let off = d * dbs;
-                    self.read_mapped(&ext, off, &mut buf, false, inode.ino)?;
+                    self.read_mapped(&ext, off, &mut buf, false, inode.ino, Space::Data)?;
                     let first_lin = Self::map_block(&ext, off / bs).ok_or_else(|| {
                         FsError::corrupt(format!("xfs: dir inode {}: unmapped block", inode.ino))
                     })?;
@@ -574,7 +744,7 @@ impl XfsFs {
                 let ext = self.extents(inode, ForkKind::Data)?;
                 if !self.sb.is_v5() {
                     let mut v = vec![0u8; size];
-                    self.read_mapped(&ext, 0, &mut v, false, inode.ino)?;
+                    self.read_mapped(&ext, 0, &mut v, false, inode.ino, Space::Data)?;
                     return Ok(v);
                 }
                 // v5: one header per mapping (contiguous buffer).
@@ -721,7 +891,14 @@ impl XfsFs {
         let len = len as usize;
         if !self.sb.is_v5() {
             let mut v = vec![0u8; len];
-            self.read_mapped(ext, u64::from(blk) * self.bs(), &mut v, false, ino)?;
+            self.read_mapped(
+                ext,
+                u64::from(blk) * self.bs(),
+                &mut v,
+                false,
+                ino,
+                Space::Data,
+            )?;
             return Ok(v);
         }
         let space = self.bs() as usize - RMT_HDR;
@@ -783,7 +960,10 @@ pub fn xfs_capabilities() -> Capabilities {
             "all directory formats listed from their data blocks; lookups are linear and \
              exact-match (ascii-ci volumes are not folded)",
         ),
-        file_reading: Support::partial("files on the realtime device are refused"),
+        file_reading: Support::partial(
+            "files on an external realtime device need its image too (classic, rtgroups and \
+             zoned formats); without it they are refused with an explicit error",
+        ),
         random_access: Support::Full,
         symlinks: Support::Full,
         hard_links: Support::Full,
@@ -1125,6 +1305,125 @@ mod tests {
         let mut b = [0u8; 16];
         assert_eq!(fs.read_at(17, 0, &mut b).unwrap(), 5);
         assert_eq!(&b[..5], b"hello");
+    }
+
+    /// tiny_v4 with an 8-block classic realtime section (rextsize 1) and a
+    /// realtime file (inode 17) whose single extent is `rtbno` (+`len`).
+    fn tiny_rt(rtbno: u64, len: u64) -> Vec<u8> {
+        let mut d = tiny_v4(&[("f", 17)]);
+        put64(&mut d, 0x10, 8); // rblocks
+        put64(&mut d, 0x18, 8); // rextents
+        put32(&mut d, 0x50, 1); // rextsize
+        let ext = bmbt_rec(0, rtbno, len);
+        put_inode(&mut d, 17, 0x81A4, fmt::EXTENTS, 5, &ext);
+        put32(&mut d, 4096 + 256 + 76, 1);
+        put16(&mut d, 4096 + 256 + 90, flags::REALTIME);
+        d
+    }
+
+    fn rt_dev() -> DeviceRef {
+        let mut rt = vec![0u8; 8 * 4096];
+        rt[3 * 4096..3 * 4096 + 5].copy_from_slice(b"hello");
+        Arc::new(MemDevice::new(rt))
+    }
+
+    fn open_rt(d: Vec<u8>, rt: Option<DeviceRef>) -> Result<XfsFs> {
+        XfsFs::open_with_rt(
+            Arc::new(MemDevice::new(d)),
+            rt,
+            XfsOptions {
+                verify_checksums: true,
+                cache_pages: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn realtime_file_reads_from_the_realtime_device() {
+        let mut b = [0u8; 16];
+        // Data block 3 of the data device holds something else: a reader
+        // that ignored the realtime flag would return it.
+        let mut d = tiny_rt(3, 1);
+        d[3 * 4096..3 * 4096 + 5].copy_from_slice(b"WRONG");
+        let fs = open_rt(d.clone(), Some(rt_dev())).unwrap();
+        assert_eq!(fs.read_at(17, 0, &mut b).unwrap(), 5);
+        assert_eq!(&b[..5], b"hello");
+        assert_eq!(fs.data_ranges(17).unwrap(), Some(vec![(0, 5)]));
+
+        // Without the realtime device: explicit refusal, volume warning,
+        // metadata still available.
+        let fs = open_rt(d, None).unwrap();
+        match fs.read_at(17, 0, &mut b) {
+            Err(FsError::Unsupported(m)) => assert!(m.contains("realtime device"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(fs.data_ranges(17).is_err());
+        assert_eq!(fs.metadata(17).unwrap().size, 5);
+        assert!(fs
+            .info()
+            .warnings
+            .iter()
+            .any(|w| w.contains("no realtime device was given")));
+    }
+
+    #[test]
+    fn realtime_extent_outside_the_section_is_refused() {
+        let fs = open_rt(tiny_rt(7, 2), Some(rt_dev())).unwrap();
+        let mut b = [0u8; 16];
+        match fs.read_at(17, 0, &mut b) {
+            Err(FsError::Corrupt(m)) => assert!(m.contains("realtime section"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        // Realtime flag on a volume without a realtime section.
+        let mut d = tiny_rt(3, 1);
+        d[0x10..0x20].fill(0);
+        put32(&mut d, 0x50, 1);
+        let fs = open_rt(d.clone(), None).unwrap();
+        assert!(fs.read_at(17, 0, &mut b).is_err());
+        // ... and a realtime device given for it.
+        let e = open_rt(d, Some(rt_dev())).unwrap_err();
+        assert!(e.to_string().contains("no realtime section"), "{e}");
+    }
+
+    #[test]
+    fn realtime_geometry_is_validated() {
+        let mut d = tiny_rt(3, 1);
+        put64(&mut d, 0x18, 7); // rextents != rblocks / rextsize
+        assert!(open_rt(d, None)
+            .unwrap_err()
+            .to_string()
+            .contains("extent count"));
+        let mut d = tiny_rt(3, 1);
+        put32(&mut d, 0x50, 0);
+        assert!(open_rt(d, None).is_err());
+        let mut d = tiny_rt(3, 1);
+        put32(&mut d, 0x50, (1 << 30) / 4096 + 1); // > 1 GiB extents
+        assert!(open_rt(d, None).is_err());
+    }
+
+    #[test]
+    fn rtgroup_block_numbers_are_segmented() {
+        // rtg-x5 geometry from the lab: 5-block extents, 400 extents
+        // (2000 blocks) per group, block numbers shifted by 11 bits.
+        let mut sb = sb::Superblock::parse(&tiny_rt(3, 1)).unwrap();
+        sb.incompat |= sb::incompat::METADIR;
+        sb.rextsize = 5;
+        sb.rblocks = 196_608;
+        sb.rextents = 39_321;
+        sb.rgextents = 400;
+        sb.rgblklog = 11;
+        sb.rgcount = 99;
+        assert_eq!(sb.rtb_to_linear(7, 3), Some(7));
+        assert_eq!(sb.rtb_to_linear((2 << 11) | 7, 3), Some(4007));
+        assert_eq!(sb.rtb_to_linear((2 << 11) | 1998, 2), Some(5998));
+        // Crossing the end of a group, or in the gap after it.
+        assert_eq!(sb.rtb_to_linear((2 << 11) | 1998, 3), None);
+        assert_eq!(sb.rtb_to_linear((2 << 11) | 2000, 1), None);
+        // Short last group: 196608 - 98 * 2000 = 608 blocks.
+        assert_eq!(sb.rtb_to_linear((98 << 11) | 600, 8), Some(196_600));
+        assert_eq!(sb.rtb_to_linear((98 << 11) | 600, 9), None);
+        assert_eq!(sb.rtb_to_linear(99 << 11, 1), None);
+        assert_eq!(sb.rtb_to_linear(u64::MAX, 1), None);
     }
 
     #[test]

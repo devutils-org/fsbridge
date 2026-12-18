@@ -26,6 +26,8 @@ if [ $QUICK = 0 ]; then
     step "Btrfs, XFS, HFS+ against btrfs restore, xfs_db, hfsfuse/TSK (Docker)"
     cargo test -q --release -p fsbridge-btrfs --test lab_btrfs -- --ignored
     cargo test -q --release -p fsbridge-xfs --test lab_xfs -- --ignored
+    step "XFS realtime device against the Linux kernel driver (QEMU guest in Docker) and xfs_db"
+    cargo test -q --release -p fsbridge-xfs --test lab_xfs_rt -- --ignored
     cargo test -q --release -p fsbridge-hfsplus -- --include-ignored --skip fold_matches_reference_table
     step "APFS against libfsapfs (macOS-written dfvfs image, Docker + network)"
     scripts/fetch-apfs-fixtures.sh --oracle >/dev/null

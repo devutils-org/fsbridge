@@ -5,6 +5,8 @@ use crate::crc;
 use fsbridge_core::{FsError, Result};
 
 pub const XFS_SB_MAGIC: u32 = 0x5846_5342; // "XFSB"
+/// Realtime superblock (first block of the realtime section, rtgroups format).
+pub const XFS_RTSB_MAGIC: u32 = 0x4672_6F67; // "Frog"
 const AGF_MAGIC: u32 = 0x5841_4746; // "XAGF"
 const AGI_MAGIC: u32 = 0x5841_4749; // "XAGI"
 
@@ -48,10 +50,14 @@ pub mod incompat {
     pub const PARENT: u32 = 1 << 7;
     pub const METADIR: u32 = 1 << 8;
     pub const ZONED: u32 = 1 << 9;
+    /// Realtime groups with LBA gaps (zone capacity below the zone size on
+    /// real zoned devices): refused at open (cannot be produced on an image
+    /// file, so it could not be validated).
+    pub const ZONE_GAPS: u32 = 1 << 10;
     /// Everything this reader understands. None of these change how regular
     /// data, directories or attributes of the data device are laid out in a
-    /// way we do not handle (ZONED only concerns the realtime device, whose
-    /// files are refused).
+    /// way we do not handle (ZONED only concerns the realtime section, whose
+    /// mapping is decoded by [`super::Superblock::rtb_to_linear`]).
     pub const SUPPORTED: u32 = FTYPE
         | SPINODES
         | META_UUID
@@ -104,6 +110,19 @@ pub struct Superblock {
     pub logstart: u64,
     /// Log size in filesystem blocks.
     pub logblocks: u32,
+    /// Realtime extent size in filesystem blocks (1 when there is no realtime section).
+    pub rextsize: u32,
+    /// Number of realtime extents.
+    pub rextents: u64,
+    /// Realtime groups (metadir volumes only; 0 otherwise).
+    pub rgcount: u32,
+    /// Size of a realtime group in realtime extents.
+    pub rgextents: u32,
+    /// Realtime block numbers are `rgno << rgblklog | block in group`.
+    pub rgblklog: u8,
+    /// First filesystem block of an internal realtime section (zoned), 0
+    /// when the realtime section is on its own device.
+    pub rtstart: u64,
     /// `Some(ok)` on v5 volumes, `None` on v4 (no checksum).
     pub checksum_ok: Option<bool>,
 }
@@ -150,6 +169,12 @@ impl Superblock {
             log_incompat: 0,
             logstart: u64_at(raw, 0x30),
             logblocks: u32_at(raw, 0x60),
+            rextsize: u32_at(raw, 0x50),
+            rextents: u64_at(raw, 0x18),
+            rgcount: 0,
+            rgextents: 0,
+            rgblklog: 0,
+            rtstart: 0,
             checksum_ok: None,
         };
         let v = versionnum & 0xF;
@@ -168,6 +193,12 @@ impl Superblock {
             sb.log_incompat = u32_at(raw, 0xDC);
             if sb.incompat & incompat::META_UUID != 0 {
                 sb.meta_uuid.copy_from_slice(&raw[0xF8..0x108]);
+            }
+            if sb.incompat & incompat::METADIR != 0 {
+                sb.rgcount = u32_at(raw, 0x110);
+                sb.rgextents = u32_at(raw, 0x114);
+                sb.rgblklog = u8_at(raw, 0x118);
+                sb.rtstart = u64_at(raw, 0x120);
             }
         }
         sb.validate()?;
@@ -227,6 +258,14 @@ impl Superblock {
         if u32::from(self.dirblklog) > 16 || (bs as u64) << self.dirblklog > 65536 {
             return bad("invalid directory block size");
         }
+        if self.has_incompat(incompat::ZONE_GAPS) {
+            return Err(FsError::Unsupported(
+                "xfs: realtime groups with LBA gaps (zone_gaps, zoned devices whose zone capacity \
+                 is below the zone size) are not supported"
+                    .into(),
+            ));
+        }
+        self.validate_rt()?;
         if self.is_v5() {
             if self.versionnum & version::DIRV2 == 0 {
                 return bad("v5 without directory v2");
@@ -246,6 +285,85 @@ impl Superblock {
             ));
         }
         Ok(())
+    }
+
+    /// Realtime geometry checks (the kernel's `xfs_validate_sb_rtdev` and
+    /// rtgroup checks), so that [`Self::rtb_to_linear`] never overflows.
+    fn validate_rt(&self) -> Result<()> {
+        let bad = |m: &str| Err(FsError::corrupt(format!("xfs: superblock: realtime: {m}")));
+        if self.rblocks == 0 {
+            if self.rtstart != 0 {
+                return bad("internal realtime section without realtime blocks");
+            }
+            return Ok(());
+        }
+        let bs = u64::from(self.block_size);
+        let rx = u64::from(self.rextsize);
+        // XFS_MAX_RTEXTSIZE: 1 GiB.
+        if rx == 0 || rx * bs > 1 << 30 {
+            return bad("invalid realtime extent size");
+        }
+        if self.rextents == 0 || self.rextents != self.rblocks / rx {
+            return bad("realtime extent count does not match the block count");
+        }
+        let end = self.rtstart.checked_add(self.rblocks);
+        if !matches!(end.and_then(|e| e.checked_mul(bs)), Some(b) if b <= i64::MAX as u64) {
+            return bad("realtime section size overflows a 64-bit byte offset");
+        }
+        if self.rtstart != 0 && (!self.has_incompat(incompat::ZONED) || self.rtstart < self.dblocks)
+        {
+            return bad("internal realtime section overlaps the data section");
+        }
+        if self.has_rtgroups() {
+            let rgblocks = u64::from(self.rgextents) * rx;
+            // XFS_MIN_RGEXTENTS = 2, XFS_MAX_RGBLOCKS = 2^31 - 1.
+            if self.rgextents < 2 || rgblocks > (1 << 31) - 1 {
+                return bad("invalid realtime group size");
+            }
+            // rgblklog = ceil(log2(rgblocks)).
+            let want = 64 - (rgblocks - 1).leading_zeros();
+            if u32::from(self.rgblklog) != want {
+                return bad("rgblklog does not match the realtime group size");
+            }
+            if u64::from(self.rgcount) != self.rextents.div_ceil(u64::from(self.rgextents)) {
+                return bad("realtime group count does not match the extent count");
+            }
+        } else if self.rtstart != 0 {
+            return bad("internal realtime section without realtime groups");
+        }
+        Ok(())
+    }
+
+    /// Realtime groups (`xfs_has_rtgroups`: every metadir volume).
+    pub fn has_rtgroups(&self) -> bool {
+        self.has_incompat(incompat::METADIR)
+    }
+
+    /// The realtime section starts with a realtime superblock
+    /// (`xfs_has_rtsb`: realtime groups, not zoned).
+    pub fn has_rtsb(&self) -> bool {
+        self.rblocks > 0 && self.has_rtgroups() && !self.has_incompat(incompat::ZONED)
+    }
+
+    /// Convert a realtime block number (`xfs_rtblock_t`, as stored in the
+    /// data fork of a realtime inode) to a linear block of the realtime
+    /// section, checking `len` blocks fit (in one group with rtgroups).
+    pub fn rtb_to_linear(&self, rtbno: u64, len: u64) -> Option<u64> {
+        if self.rblocks == 0 {
+            return None;
+        }
+        if !self.has_rtgroups() {
+            return (rtbno.checked_add(len)? <= self.rblocks).then_some(rtbno);
+        }
+        let rgno = rtbno >> self.rgblklog;
+        let rgbno = rtbno & ((1u64 << self.rgblklog) - 1);
+        if rgno >= u64::from(self.rgcount) {
+            return None;
+        }
+        let rgblocks = u64::from(self.rgextents) * u64::from(self.rextsize);
+        let start = rgno * rgblocks;
+        let glen = self.rblocks.saturating_sub(start).min(rgblocks);
+        (rgbno.checked_add(len)? <= glen).then_some(start + rgbno)
     }
 
     pub fn is_v5(&self) -> bool {
@@ -351,6 +469,16 @@ impl Superblock {
         add(self.ro_compat & ro_compat::REFLINK != 0, "reflink");
         add(self.ro_compat & ro_compat::INOBTCNT != 0, "inobtcount");
         add(self.rblocks > 0, "realtime");
+        add(self.has_incompat(incompat::ZONE_GAPS), "zone-gaps");
+        if self.rblocks > 0 {
+            f.push(format!("rtextsize={}", self.rextsize));
+            if self.has_rtgroups() {
+                f.push(format!("rtgroups={}", self.rgcount));
+            }
+            if self.rtstart != 0 {
+                f.push(format!("rtstart={}", self.rtstart));
+            }
+        }
         f.push(format!("dirblksize={}", self.dir_block_size()));
         f.push(format!("isize={}", self.inodesize));
         f.push(format!("agcount={}", self.agcount));

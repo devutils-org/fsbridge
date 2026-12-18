@@ -1,11 +1,22 @@
 # Référence CLI
 
-`fsbridge [--json] [-q] [--log-format text|json] [--fat-utc-offset ±HH:MM] <commande>`
+`fsbridge [--json] [-q] [--log-format text|json] [--fat-utc-offset ±HH:MM] [--xfs-rtdev CHEMIN] <commande>`
 
 `--fat-utc-offset` : fuseau des dates FAT (et exFAT sans décalage enregistré) ;
 formes acceptées `±HH:MM`, `±HHMM`, `±HH`, `0`, `Z`, `UTC`, au plus ±24:00 ;
 valeur invalide → code 64. Il est inscrit dans le journal de transfert :
 `resume` et `verify` le réutilisent et refusent une valeur différente.
+
+`--xfs-rtdev` : image (ou périphérique, ouvert en lecture seule) du
+périphérique temps réel externe d'un volume XFS, celle qu'on passerait à
+`mount -o rtdev=`. Sans elle, les fichiers stockés sur le périphérique temps
+réel sont refusés avec une erreur explicite (code 10 ; `copy` termine en
+*Partial*, code 1) et tous les autres fichiers se lisent ; `info` le signale
+par un avertissement. Refusée si le volume n'est pas XFS, s'il n'a pas de
+section temps réel externe, ou (format à groupes temps réel) si son
+super-bloc temps réel ne correspond pas au volume (UUID, somme de contrôle).
+Elle n'est **pas** inscrite dans le journal de transfert : la redonner à
+`resume` et `verify`.
 
 ## Emplacements
 

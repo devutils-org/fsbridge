@@ -70,10 +70,29 @@ constatée en pratique est un bug.
   l'arborescence au-delà de 31 niveaux** : limite de l'outil, confirmée par
   `dump-tree`, pas du lecteur.
 - **XFS** : journal jamais rejoué (journal sale signalé par un
-  avertissement ; journal externe non vérifié) ; fichiers du périphérique
-  temps réel refusés ; fichiers au format LOCAL signalés corrompus. Les
-  oracles de journal sale, d'ACL et de liens symboliques sur deux blocs sont
-  des images éditées octet par octet (aucun montage XFS possible ici).
+  avertissement ; journal externe non vérifié) ; fichiers au format LOCAL
+  signalés corrompus. Les oracles de journal sale, d'ACL et de liens
+  symboliques sur deux blocs sont des images éditées octet par octet.
+- **XFS temps réel** : lu avec l'image du périphérique temps réel
+  (`--xfs-rtdev`, `XfsFs::open_with_rt`) — format classique (toute taille
+  d'extent temps réel, v4 et v5), groupes temps réel (`rtgroups`, xfsprogs
+  ≥ 6.13, numéros de blocs segmentés) et zoned (section temps réel externe
+  ou interne `rtstart`). Sans l'image, les fichiers temps réel sont refusés
+  explicitement ; métadonnées, listes et xattrs restent lisibles. Limites :
+  au format **classique**, le périphérique temps réel n'a pas de
+  super-bloc : **une mauvaise image de la bonne taille n'est pas
+  détectable** (avertissement à l'ouverture, données lues fausses) ; seul le
+  format à groupes temps réel est vérifié (magic, UUID, CRC). Les groupes
+  temps réel avec trous d'adresses (`zone_gaps`, vrais disques zonés dont la
+  capacité de zone est inférieure à la taille de zone) sont **refusés** :
+  impossibles à produire sur une image fichier, donc non validables ici. Ni
+  le bitmap/résumé temps réel, ni les btrees rmap/refcount temps réel ne
+  sont lus (inutiles à la lecture). Image temps réel tronquée : avertissement,
+  puis erreur d'E/S sur les fichiers au-delà de la fin. La chaîne de
+  validation utilise un noyau Linux invité (QEMU/KVM dans Docker) : seuls
+  les modes `chattr +r`, `rtinherit` et le défaut des volumes zoned ont été
+  produits ; le repli TCG (sans `/dev/kvm`) n'a pas été exécuté localement.
+  L'option CLI n'est pas inscrite dans le journal de transfert.
 - **Volumes chiffrés** (LUKS, BitLocker, FileVault) : détectés, non ouverts.
 
 ## Transfert

@@ -20,8 +20,10 @@ Priorités proposées, de la plus utile à la plus lointaine.
 ## Moyen terme
 5. FAT/exFAT : vérifier le repli de casse face à Windows ; retirer le point
    final des noms comme Linux et Windows.
-6. Btrfs multi-périphériques (RAID1/10), XFS temps réel ; lecture des
-   instantanés/sous-volumes Btrfs au choix de l'utilisateur.
+6. Btrfs multi-périphériques (RAID1/10) ; lecture des
+   instantanés/sous-volumes Btrfs au choix de l'utilisateur. (XFS temps
+   réel : fait — classique, groupes temps réel, zoned ; reste `zone_gaps`,
+   non productible sur image fichier.)
 7. Montage macOS (macFUSE/FSKit) testé ; Windows (WinFsp) en lecture seule.
 8. Destinations hôte→hôte : `copy_file_range`/reflink optionnels quand la
    vérification n'est pas demandée.

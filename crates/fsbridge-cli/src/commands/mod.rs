@@ -22,10 +22,22 @@ fn fat_utc_offset_arg() -> Option<i32> {
     FAT_UTC_OFFSET_ARG.get().copied().flatten()
 }
 
+/// `--xfs-rtdev` as given on the command line, set once by `main`.
+static XFS_RTDEV_ARG: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+pub fn set_xfs_rtdev_arg(path: Option<std::path::PathBuf>) {
+    let _ = XFS_RTDEV_ARG.set(path);
+}
+
+fn xfs_rtdev_arg() -> Option<std::path::PathBuf> {
+    XFS_RTDEV_ARG.get().cloned().flatten()
+}
+
 /// [`OpenOptions`] from the command line.
 pub fn cli_open_options() -> OpenOptions {
     OpenOptions {
         fat_utc_offset_minutes: fat_utc_offset_arg().unwrap_or(0),
+        xfs_rtdev: xfs_rtdev_arg(),
     }
 }
 
@@ -63,6 +75,7 @@ pub fn journaled_open_options(recorded_minutes: i32, id: &str, out: &Out) -> Opt
         }
         _ => Some(OpenOptions {
             fat_utc_offset_minutes: recorded_minutes,
+            xfs_rtdev: xfs_rtdev_arg(),
         }),
     }
 }

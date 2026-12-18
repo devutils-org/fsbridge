@@ -28,7 +28,7 @@ $ fsbridge mount disque.img@2:/ /mnt/x                       # FUSE, ro,nosuid,n
 | APFS | ⚠️ partielle : volumes non chiffrés ; decmpfs décodé (sauf types 5, 13/14) | images macOS (dfvfs) + libfsapfs ; oracle macOS petit |
 | HFS+ / HFSX | ⚠️ partielle : decmpfs décodé (sauf types 5, 13/14) | xorriso, mkfs.hfsplus, dfvfs ; hfsfuse + Sleuth Kit |
 | Btrfs | ✅ un périphérique (SINGLE/DUP), zlib/lzo/zstd, sous-volumes | `btrfs restore`, `btrfs check` |
-| XFS | ✅ v4/v5, tous formats de répertoires et d'attributs ; ⚠️ temps réel refusé | `xfs_db rdump`, `xfs_repair -n`, `getfattr` |
+| XFS | ✅ v4/v5, tous formats de répertoires et d'attributs ; temps réel (classique, groupes, zoned) avec `--xfs-rtdev` ; ⚠️ `zone_gaps` refusé | `xfs_db rdump`, `xfs_repair -n`, `getfattr` ; noyau Linux (invité QEMU) pour le temps réel |
 | ZFS, ReFS | ❌ détection seule | — |
 | Hôte (Linux) | lecture + écriture | tests de transfert |
 

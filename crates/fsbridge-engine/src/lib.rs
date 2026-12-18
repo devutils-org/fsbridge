@@ -218,12 +218,15 @@ pub fn probe_device(path: &Path) -> Result<DeviceReport> {
 
 /// Options that change how a volume is interpreted (never what is written:
 /// readers are read-only).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenOptions {
     /// UTC offset (minutes east of UTC) of the local time FAT timestamps
     /// were recorded in, also used for exFAT stamps without a recorded
     /// offset. 0 = read them as UTC.
     pub fat_utc_offset_minutes: i32,
+    /// Image or device holding the external realtime section of an XFS
+    /// volume (`mount -o rtdev=`). Refused for any other filesystem.
+    pub xfs_rtdev: Option<PathBuf>,
 }
 
 /// Largest accepted |[`OpenOptions::fat_utc_offset_minutes`]|.
@@ -339,7 +342,22 @@ pub fn open_volume_with(
     let fat_opts = fsbridge_fat::FatOptions {
         utc_offset_minutes: opts.fat_utc_offset_minutes,
     };
+    if opts.xfs_rtdev.is_some() && pr.kind != FsKind::Xfs {
+        return Err(FsError::Unsupported(format!(
+            "{}: a realtime device was given but the volume is {}, not XFS",
+            vol_dev.describe(),
+            pr.kind.name()
+        )));
+    }
     let reader: Arc<dyn FilesystemReader> = match pr.kind {
+        FsKind::Xfs if opts.xfs_rtdev.is_some() => {
+            let rt = opts.xfs_rtdev.as_deref().map(open_device).transpose()?;
+            Arc::new(fsbridge_xfs::XfsFs::open_with_rt(
+                vol_dev.clone(),
+                rt,
+                fsbridge_xfs::XfsOptions::default(),
+            )?)
+        }
         FsKind::Fat12 | FsKind::Fat16 | FsKind::Fat32 => {
             Arc::new(fsbridge_fat::FatFs::open_with(vol_dev.clone(), fat_opts)?)
         }

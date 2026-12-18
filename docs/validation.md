@@ -15,6 +15,7 @@ utilisé.**
 | `cargo test -p fsbridge-hfsplus --test lab_docker -- --ignored` | HFS+ : hybride xorriso, mkfs.hfsplus, dfvfs contre hfsfuse et Sleuth Kit | Docker |
 | `cargo test -p fsbridge-btrfs --test lab_btrfs -- --ignored` | Btrfs : 11 variantes mkfs contre `btrfs restore` et la source | Docker (`--privileged` seulement pour l'image noyau, et seulement si btrfs est déjà chargé) |
 | `cargo test -p fsbridge-xfs --test lab_xfs -- --ignored` | XFS : variantes v4/v5 contre `xfs_db rdump`, `xfs_repair -n`, `getfattr` | Docker |
+| `cargo test -p fsbridge-xfs --test lab_xfs_rt -- --ignored` | XFS temps réel : 9 variantes (classique rextsize 1/4/5/256 blocs, v4, groupes temps réel, zoned externe et interne) écrites par le noyau Linux d'un invité QEMU, contre le montage noyau `ro,rtdev=` et `xfs_db -R rdump` ; refus sans l'image temps réel ; mauvaise image, image tronquée ; CLI `--xfs-rtdev` | Docker ; `/dev/kvm` conseillé (repli TCG) |
 | `cargo test -p fsbridge-ntfs --test ntfs_features -- --ignored` | NTFS : LZNT1, creux (plages contre `ntfsinfo`), recherche insensible à la casse contre lowntfs-3g | Docker |
 | `cargo test -p fsbridge-fat --test case_tz` | recherche insensible à la casse FAT/exFAT et `--fat-utc-offset` contre les réponses enregistrées du noyau, de mtools et de fsck.exfat | — |
 | `cargo test -p fsbridge-cli --test lab_foreign fat_exfat_case -- --ignored` | régénère et compare ces réponses (`FSBRIDGE_UPDATE_FIXTURES=1` met à jour les fixtures) | Docker (`--privileged` seulement pour attacher des images jetables en boucle) |
@@ -51,6 +52,7 @@ xattrs `user.*` (dont 900 octets), un dépôt git à dates fixes.
 | HFS+/HFSX | `xorriso -hfsplus` (libisofs), `mkfs.hfsplus`, images dfvfs | hfsfuse ; The Sleuth Kit ; `fsck.hfsplus` |
 | Btrfs | `mkfs.btrfs --rootdir` (11 variantes : sommes xxhash/sha256/blake2, nœuds 4k/64k, zlib/lzo/zstd, DUP, mixte, sous-volumes) | `btrfs restore` ; manifeste de la source ; `btrfs check --readonly` |
 | XFS | `mkfs.xfs -p` (v4, v5, blocs 512 o à 64 KiB, répertoires 8k, inodes 2k) + images éditées (journal sale, ACL) | `xfs_db rdump` ; `xfs_repair -n` ; `getfattr` ; source |
+| XFS temps réel | `mkfs.xfs -r rtdev=` puis fichiers écrits par le pilote XFS du noyau (Alpine linux-virt 7.3, `CONFIG_XFS_RT=y`) dans un invité QEMU jetable lancé dans Docker : `chattr +r` (`xfs_io`), répertoire `rtinherit`, creux, préallocation, `O_DIRECT`, 300 îlots (BMBT), 40 MiB sur plusieurs groupes | montage noyau en lecture seule (`rtdev=`) ; `xfs_db -R rdump` ; `xfs_repair -n` ; drapeau temps réel vu par `xfs_io stat` |
 | FAT/exFAT (casse, fuseau) | `mkfs.vfat`/`mkfs.exfat` + noms Unicode (grec, cyrillique, ß/ẞ, ı/İ, pleine chasse, alias 8.3), tables up-case modifiées | pilotes noyau vfat/exfat montés en lecture seule (`time_offset=`), mtools, fsck.exfat |
 | decmpfs (APFS, HFS+) | constructeur synthétique APFS, volumes HFS+ fabriqués à la main ; flux produits par zlib (Python) et lzfse d'Apple | libfsapfs, libfshfs, hfsfuse ; contenu d'origine |
 | montage | `fsbridge mount` | lecture directe de la même image |
@@ -96,6 +98,17 @@ bon octet avec hachages corrects.
   `xfs_db rdump`, 309 xattrs (tous espaces de noms) contre `getfattr`, 0
   écart. `xfs_db rdump` (xfsprogs 7.3) écrit en zéros les valeurs d'xattrs
   distantes : ces valeurs sont vérifiées contre la source seulement.
+- XFS temps réel : 9 variantes (classique rextsize 1, 4, 5 (blocs 1 KiB),
+  256 ; v4 rextsize 2 ; groupes temps réel 96 × 2048 blocs et 99 × 2000
+  blocs (taille non puissance de 2) ; zoned externe 32 groupes ; zoned
+  interne `rtstart`) × 604 entrées, dont 223 fichiers temps réel (435 en
+  zoned), identiques au montage noyau `ro,rtdev=` (contenu, modes,
+  propriétaires, dates à la ns, xattrs `user.`, liens physiques) et à
+  `xfs_db -R rdump`, 0 écart ; `xfs_repair -n` propre. Sans l'image temps
+  réel : 214 fichiers lus (dont 2 fichiers temps réel vides, qui n'ont aucun
+  bloc), 221 fichiers temps réel refusés explicitement (432 en zoned). Mauvaise image refusée (UUID, absence
+  de super-bloc temps réel, CRC) en format à groupes ; avertissement en format
+  classique. 900 mutations d'inodes temps réel : 0 panique.
 - FAT/exFAT, casse : 43 recherches. FAT contre vfat noyau : 30/43 identiques ;
   les 13 écarts forment une liste vérifiée (10 replis non ASCII confirmés par
   mtools — vfat est monté en `iocharset=ascii` —, 2 noms ambigus refusés, le
