@@ -4,6 +4,7 @@ description = "Pure-Rust read-only FAT12/16/32 and exFAT backends for FSBridge"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
 fsbridge-block.workspace = true

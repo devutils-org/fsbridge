@@ -4,6 +4,7 @@ description = "Metadata translation, capability negotiation and name collision h
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
 fsbridge-core.workspace = true

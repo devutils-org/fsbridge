@@ -4,6 +4,7 @@ description = "MBR/GPT partition table parsing for FSBridge (untrusted input har
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
 fsbridge-block.workspace = true

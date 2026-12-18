@@ -1,8 +1,9 @@
 [package]
 name = "fsbridge-mount"
-version = "0.1.0"
-edition = "2021"
-license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 description = "Optional read-only FUSE exposure of any FSBridge reader (Linux, macOS via macFUSE)"
 
 [dependencies]

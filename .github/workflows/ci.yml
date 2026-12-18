@@ -1,0 +1,73 @@
+# CI for FSBridge. Not yet executed on GitHub (the repository has not been
+# pushed); every step mirrors a command that was run locally.
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "rustfmt, clippy" }
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  deny:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  test-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y e2fsprogs fdisk fuse3
+      # ext4 lab (mke2fs/debugfs/e2fsck on disposable image files), transfer,
+      # CLI and FUSE mount tests.
+      - run: cargo test --workspace
+
+  lab-foreign:
+    # FAT/exFAT/NTFS against mtools, the Linux exfat driver and ntfs-3g,
+    # inside a privileged throw-away container (loop device on an image file).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: x86_64-unknown-linux-musl }
+      - run: sudo apt-get update && sudo apt-get install -y e2fsprogs musl-tools
+      - run: cargo test -p fsbridge-cli --test lab_foreign -- --ignored
+
+  test-other-os:
+    strategy:
+      fail-fast: false
+      matrix: { os: [macos-14, windows-2022] }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Unit and property tests only: the integration scenarios need
+      # e2fsprogs / Unix APIs and are gated with cfg(unix) or skip themselves.
+      - run: cargo test --workspace
+
+  cross:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-unknown-linux-gnu,aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu" }
+      - uses: mlugg/setup-zig@v1
+      - run: cargo install cargo-zigbuild --locked
+      - run: |
+          for t in aarch64-unknown-linux-gnu aarch64-unknown-linux-musl x86_64-unknown-linux-musl x86_64-pc-windows-gnu; do
+            cargo zigbuild --release -p fsbridge-cli --target "$t"
+          done
