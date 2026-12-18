@@ -76,7 +76,5 @@ FUSE (`/dev/fuse`, `fusermount3`).
 
 ## Licence
 
-Les manifestes déclarent `MIT OR Apache-2.0` (choix par défaut de
-l'écosystème Rust, **à confirmer par le propriétaire du projet** ; les
-fichiers de licence ne sont pas encore ajoutés). Dépendances : licences
-permissives uniquement, contrôlées par `cargo deny`.
+Au choix : [MIT](LICENSE-MIT) ou [Apache-2.0](LICENSE-APACHE). Dépendances :
+licences permissives uniquement, contrôlées par `cargo deny`.
