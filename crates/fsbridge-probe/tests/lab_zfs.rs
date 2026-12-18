@@ -184,7 +184,7 @@ fn state_num(s: &str) -> &'static str {
 
 /// Compare one vdev file with its zdb dump; returns the number of fields
 /// compared.
-fn compare_file(name: &str, ours: &ZfsInfo, z: &Zdb, clean: bool) -> usize {
+fn compare_file(name: &str, ours: &ZfsInfo, magic_only: u32, z: &Zdb, clean: bool) -> usize {
     let mut n = 0;
     let zdb_valid: BTreeSet<u8> = z
         .configs
@@ -268,12 +268,30 @@ fn compare_file(name: &str, ours: &ZfsInfo, z: &Zdb, clean: bool) -> usize {
         }
         (o, b) => panic!("{name}: uberblock ours {o:?} zdb {b:?}"),
     }
+    // zdb -l -u lists every slot whose magic is right; FSBridge, like the
+    // import, also requires the checksum. The two differ on the txg-0
+    // template that `vdev_label_init` writes as one 128 KiB block: once real
+    // uberblocks land inside that block its checksum no longer matches, but
+    // zdb still lists it. So: same magic-valid count as zdb, and every slot
+    // we reject is such a txg-0 template.
     let count: usize = z.ubs.iter().map(|u| u.labels.len()).sum();
     assert_eq!(
-        ours.valid_uberblocks as usize, count,
-        "{name}: uberblock count"
+        magic_only as usize, count,
+        "{name}: magic-valid uberblock slots"
     );
-    n + 1
+    let templates: usize = z
+        .ubs
+        .iter()
+        .filter(|u| u.txg == 0)
+        .map(|u| u.labels.len())
+        .sum();
+    let ours_n = ours.valid_uberblocks as usize;
+    assert!(
+        ours_n <= count && count - ours_n <= templates,
+        "{name}: {ours_n} checksum-valid uberblocks, zdb lists {count} ({templates} txg-0 templates): \
+         a rejected slot is not a template"
+    );
+    n + 2
 }
 
 fn active_txg(dir: &Path) -> u64 {
@@ -311,7 +329,12 @@ fn check_pool(pool: &str, dir: &Path, clean: bool) -> (usize, usize) {
         let mut zp = f.clone().into_os_string();
         zp.push(".zdb");
         let z = parse_zdb(&std::fs::read_to_string(&zp).unwrap());
-        fields += compare_file(&name, &ours, &z, clean);
+        // Slots with the uberblock magic, checksums not checked: what
+        // `zdb -l -u` lists.
+        let magic_only = zfs::inspect_opts(dev.as_ref(), false)
+            .map(|i| i.valid_uberblocks)
+            .unwrap_or(0);
+        fields += compare_file(&name, &ours, magic_only, &z, clean);
         files += 1;
         if ours.pool_name.as_deref() == Some(pool) {
             newest = newest.max(ours.uberblock.map(|u| u.txg).unwrap_or(0));

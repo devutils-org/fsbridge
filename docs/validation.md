@@ -198,7 +198,11 @@ bon octet avec hachages corrects.
   **Observations** : `zdb -l -u` affiche encore un uberblock corrompu (il ne
   contrôle que le nombre magique ; FSBridge suit l'import, qui vérifie la
   somme) ; l'anneau d'un périphérique auxiliaire neuf est un seul bloc de
-  128 KiB (uberblock txg 0) ; l'import ne revient pas d'un txg si une
+  128 KiB (uberblock txg 0) ; ce gabarit txg 0, écrit en un bloc de 128 KiB par
+  `vdev_label_init`, perd sa somme dès que de vrais uberblocks sont écrits
+  dans ce bloc : `zdb -l -u` le liste encore, FSBridge (comme l'import) le
+  rejette — le labo compare donc les emplacements à nombre magique valide
+  avec `zdb` et vérifie que tout emplacement rejeté est un tel gabarit ; l'import ne revient pas d'un txg si une
   étiquette a été réécrite au txg le plus récent (`vdev_validate`), le test
   de dégâts choisit donc un pool où ce n'est pas le cas.
 - ReFS (détection) : 9 volumes Windows (3.4 ×5 dont 64 KiB et 2 TB, 3.7,
