@@ -28,7 +28,8 @@ pub mod exit {
     name = "fsbridge",
     version,
     about = "Read any supported filesystem. Transfer anywhere. Preserve what matters.",
-    long_about = "FSBridge reads foreign filesystems (ext2/3/4 today) from disk images and devices, \
+    long_about = "FSBridge reads foreign filesystems (ext2/3/4, FAT12/16/32, exFAT, NTFS: read-only; \
+see `fsbridge capabilities` for what is really supported) from disk images and devices, \
 without mounting them, and transfers their content to the host filesystem with integrity \
 verification and explicit metadata translation.\n\nLocations: `disk.img:/path`, `disk.img@2:/path` \
 (partition 2), `/dev/sdb1:/path`, or a plain host path."

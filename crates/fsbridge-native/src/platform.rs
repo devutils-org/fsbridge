@@ -130,7 +130,7 @@ fn last_err(p: &Path) -> FsError {
 pub fn set_times(p: &Path, atime: Option<Timestamp>, mtime: Option<Timestamp>) -> Result<()> {
     let ts = |t: Option<Timestamp>| match t {
         Some(t) => libc::timespec {
-            tv_sec: t.secs as libc::time_t,
+            tv_sec: t.secs as _,
             tv_nsec: t.nanos as _,
         },
         None => libc::timespec {

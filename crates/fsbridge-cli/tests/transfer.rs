@@ -1,4 +1,6 @@
 //! Transfer engine validation: ext4 image -> host directory.
+// These scenarios use Unix-only tools and APIs (e2fsprogs, xattrs, modes).
+#![cfg(unix)]
 
 mod common;
 

@@ -2,6 +2,8 @@
 //!
 //! Requires `mke2fs`, `debugfs`, `e2fsck`, `sfdisk` on the host; skipped
 //! (with a message) otherwise.
+// These scenarios use Unix-only tools and APIs (e2fsprogs, xattrs, modes).
+#![cfg(unix)]
 
 mod common;
 

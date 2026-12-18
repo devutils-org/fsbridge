@@ -1,0 +1,82 @@
+# Référence CLI
+
+`fsbridge [--json] [-q] [--log-format text|json] <commande>`
+
+## Emplacements
+
+| Forme | Sens |
+|---|---|
+| `disque.img:/chemin` | volume unique (ou disque non partitionné) d'une image |
+| `disque.img@2:/chemin` | partition 2 (numérotation de `probe`) |
+| `/dev/sdb1:/chemin` | périphérique bloc, ouvert en **lecture seule** |
+| `/un/chemin` | système de fichiers de l'hôte |
+
+Un emplacement n'est une image que si le préfixe existe et est un fichier ou
+un périphérique. `..` est refusé dans les chemins de volume ; les liens
+symboliques sont résolus dans le volume (borne de 40 liens, `..` borné à la racine).
+
+## Commandes
+
+| Commande | Rôle | État |
+|---|---|---|
+| `scan` | liste les disques de l'hôte (Linux, via `/sys/block`, n'ouvre rien) | ✅ Linux ; macOS/Windows : non implémenté (erreur explicite, `probe <chemin>` reste utilisable) |
+| `probe <img|dev>` | table de partitions + signatures de FS | ✅ |
+| `info <loc>` | informations du volume, avertissements (journal non rejoué…) | ✅ |
+| `ls [-l] [-R] <loc>` | liste | ✅ |
+| `stat [--follow] <loc>` | métadonnées complètes (xattrs, plages allouées) | ✅ |
+| `cat <loc>` | contenu sur stdout | ✅ |
+| `hash [--algo blake3|sha256] <loc>` | empreinte | ✅ |
+| `copy <src> <dest>` | transfert (voir ci-dessous) | ✅ vers l'hôte ; vers une image : refusé |
+| `resume <id>` | reprise | ✅ |
+| `verify <id>` | re-hachage source/destination d'un transfert | ✅ |
+| `transfers` | transferts enregistrés | ✅ |
+| `compare <a> <b>` | compare deux emplacements | ✅ |
+| `capabilities [--destination DIR]` | matrice de capacités ; sondage d'une destination | ✅ |
+| `restore-metadata <dest>` | réapplique le sidecar `preserve` | ✅ (sûr par défaut, `--trust` pour le reste) |
+| `mount <loc> <dir>` / `unmount <dir>` | montage FUSE **lecture seule** | ✅ Linux ; macOS compilé, non testé ; Windows `unsupported` |
+| `doctor` | diagnostic de l'environnement | ✅ |
+| `completions <shell>` | complétions bash/zsh/fish/elvish/powershell | ✅ |
+
+## `copy`
+
+```
+fsbridge copy [--metadata strict|compatible|preserve] [--verify fast|verified|strict|blake3|sha256]
+              [--hash blake3|sha256] [--dry-run] [-j N] [--chunk-kib K] [--bwlimit 50M]
+              [--on-collision fail|skip|rename] [--preserve-owner] [--no-sparse]
+              [--no-space-check] [--no-journal] [-v] <source> <destination>
+```
+
+- Sémantique de destination à la `cp` : un répertoire source copié dans un
+  répertoire existant devient `dest/<nom>` ; une destination absente devient la
+  copie ; `img:/` fusionne le contenu dans `dest`.
+- Jamais d'écrasement : un fichier existant → refus (`fail`, défaut), `skip`
+  ou `rename` (`nom (fsbridge-N).ext`). Les répertoires existants sont fusionnés.
+- La source n'est **jamais** supprimée (aucune option de déplacement).
+- Vérification : `fast` = tailles et résultats d'E/S ; `verified` (défaut) =
+  hachage de la source pendant la lecture + relecture et hachage de la
+  destination ; `strict` = verified + relecture et comparaison des métadonnées
+  + `fsync` des fichiers et répertoires.
+- Ctrl-C : annulation propre (fichiers `.part` retirés, journal conservé,
+  code 4), reprise par `fsbridge resume <id>`.
+
+## Codes de sortie
+
+| Code | Sens |
+|---|---|
+| 0 | succès (ou dry-run) |
+| 1 | succès partiel / différences trouvées (`compare`) |
+| 2 | refusé (collision, politique strict, destination image…) |
+| 3 | échec d'intégrité (hash différent) |
+| 4 | annulé |
+| 10 | erreur d'exécution (introuvable, corrompu, E/S…) |
+| 64 | erreur d'usage (arguments) |
+
+## Sorties
+
+- `--json` : un document JSON sur stdout (rapport de transfert, listes…),
+  les erreurs en JSON `{"error": {"code": …, "message": …}}`.
+- `--log-format json` : diagnostics structurés (une ligne JSON par événement)
+  sur stderr.
+- Codes d'erreur stables : `not_found`, `not_a_directory`, `is_a_directory`,
+  `corrupt`, `unsupported`, `device_error`, `io_error`, `no_space`,
+  `cancelled`, `read_only`, `invalid_path`, `symlink_loop`, `already_exists`.

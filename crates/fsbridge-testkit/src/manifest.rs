@@ -50,6 +50,7 @@ fn os_bytes(p: &std::ffi::OsStr) -> Vec<u8> {
 /// Build a manifest of a host directory, skipping FSBridge sidecar data.
 pub fn of_dir(root: &Path) -> std::io::Result<Manifest> {
     let mut m = Manifest::default();
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut inodes: HashMap<(u64, u64), Vec<String>> = HashMap::new();
     let mut stack = vec![(root.to_path_buf(), Vec::<u8>::new())];
     while let Some((dir, rel)) = stack.pop() {

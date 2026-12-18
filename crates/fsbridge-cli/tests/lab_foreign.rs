@@ -2,6 +2,8 @@
 //! the Linux kernel exfat driver and ntfs-3g (built in a container by
 //! scripts/make-foreign-fixtures.sh). Needs Docker: run with
 //! `cargo test -p fsbridge-cli --test lab_foreign -- --ignored`.
+// These scenarios use Unix-only tools and APIs (e2fsprogs, xattrs, modes).
+#![cfg(unix)]
 
 use fsbridge_testkit::manifest::{compare, of_dir, CompareOptions, Manifest};
 use std::path::Path;

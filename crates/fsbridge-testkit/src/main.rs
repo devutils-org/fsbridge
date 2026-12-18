@@ -4,8 +4,11 @@
 //!   fsbridge-lab manifest <dir>
 //!   fsbridge-lab images <src-dir> <out-dir> [--size-mib N]
 //!   fsbridge-lab compare <expected.json> <actual.json> [--no-mode] [--no-xattrs] [--mtime-ns N]
+//!   fsbridge-lab bench-data <dir> [--large N] [--large-mib N] [--small N] [--small-kib N] [--seed N]
+//!   fsbridge-lab evict <path>            (drop page cache of files, no root needed)
+//!   fsbridge-lab measure -- <cmd...>     (JSON: wall/user/sys seconds, peak RSS)
 
-use fsbridge_testkit::{dataset, images, manifest};
+use fsbridge_testkit::{bench, dataset, images, manifest};
 use std::path::PathBuf;
 
 fn arg<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T {
@@ -80,7 +83,33 @@ fn main() {
                 Err(format!("{} difference(s)", d.len()))
             }
         }
-        _ => Err("usage: fsbridge-lab gen|manifest|images|compare ...".into()),
+        Some("bench-data") => bench::data(
+            &PathBuf::from(&args[2]),
+            arg(&args, "--large", 4),
+            arg(&args, "--large-mib", 1024),
+            arg(&args, "--small", 20000),
+            arg(&args, "--small-kib", 4),
+            arg(&args, "--seed", 42),
+        )
+        .map_err(|e| e.to_string()),
+        #[cfg(target_os = "linux")]
+        Some("evict") => bench::evict(&PathBuf::from(&args[2]))
+            .map(|n| eprintln!("evicted {n} files"))
+            .map_err(|e| e.to_string()),
+        #[cfg(unix)]
+        Some("measure") => {
+            let i = args
+                .iter()
+                .position(|a| a == "--")
+                .map(|i| i + 1)
+                .unwrap_or(2);
+            bench::measure(&args[i..])
+                .map(|v| println!("{v}"))
+                .map_err(|e| e.to_string())
+        }
+        _ => Err(
+            "usage: fsbridge-lab gen|manifest|images|compare|bench-data|evict|measure ...".into(),
+        ),
     };
     if let Err(e) = r {
         eprintln!("error: {e}");

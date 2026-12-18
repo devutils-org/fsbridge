@@ -1,0 +1,13 @@
+# Follow-up experiment (same machine, same data set "large" 4 x 1 GiB, single run each,
+# source cache evicted, wall includes sync -f of the destination).
+# Question: why does fsbridge use 5x the CPU of cp in --verify fast?
+--verify fast: {"exit":0,"max_rss_kib":20276,"sys_s":7.201858,"user_s":0.035116,"wall_s":1.795837212}
+--verify fast --no-sparse: {"exit":0,"max_rss_kib":20024,"sys_s":7.146171,"user_s":0.053073,"wall_s":1.813741733}
+--verify fast --no-sparse --no-journal -j 1: {"exit":0,"max_rss_kib":8744,"sys_s":1.862131,"user_s":0.046732,"wall_s":2.848045999}
+--verify fast --no-journal -j 1: {"exit":0,"max_rss_kib":8652,"sys_s":1.89337,"user_s":0.045687,"wall_s":2.88491764}
+# Answer: the CPU is kernel time (sys), user time is ~0.04 s. It scales with the
+# number of concurrent writers (-j 4: 7.2 s sys, -j 1: 1.9 s sys), i.e. contention
+# in the kernel / btrfs write path, not FSBridge user-space work. Zero-chunk
+# detection (--no-sparse) has no measurable cost. With -j 1, FSBridge is close to
+# cp (2.85 s vs 2.61 s wall).
+# Also: cp --reflink=never uses read/write with 256 KiB buffers (strace), not copy_file_range.

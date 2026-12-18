@@ -1,4 +1,6 @@
 //! End-to-end tests of the `fsbridge` binary (exit codes, JSON output).
+// These scenarios use Unix-only tools and APIs (e2fsprogs, xattrs, modes).
+#![cfg(unix)]
 
 mod common;
 

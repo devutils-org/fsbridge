@@ -215,18 +215,16 @@ pub fn partitioned(fs_images: &[&Path], table: Table, out: &Path) -> Result<Path
             String::from_utf8_lossy(&o.stderr)
         ));
     }
-    let disk = std::fs::OpenOptions::new()
+    use std::io::{Seek, SeekFrom};
+    let mut disk = std::fs::OpenOptions::new()
         .write(true)
         .open(out)
         .map_err(|e| e.to_string())?;
     for (start, _, img) in layout {
         let data = std::fs::read(img).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::FileExt;
-            disk.write_all_at(&data, start * 512)
-                .map_err(|e| e.to_string())?;
-        }
+        disk.seek(SeekFrom::Start(start * 512))
+            .and_then(|_| disk.write_all(&data))
+            .map_err(|e| e.to_string())?;
     }
     Ok(out.to_path_buf())
 }

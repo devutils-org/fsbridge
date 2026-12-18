@@ -3,6 +3,7 @@
 //! Everything here operates on **disposable** files under a caller-provided
 //! work directory. No function in this crate touches block devices.
 
+pub mod bench;
 pub mod dataset;
 pub mod images;
 pub mod manifest;

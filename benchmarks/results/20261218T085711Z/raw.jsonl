@@ -1,0 +1,51 @@
+{"scenario":"large","tool":"cp -a --reflink=never","rep":1,"m":{"exit":0,"max_rss_kib":3904,"sys_s":1.383042,"user_s":0.004256,"wall_s":2.789250855}}
+{"scenario":"large","tool":"rsync -a --whole-file (container)","rep":1,"m":{"exit":0,"max_rss_kib":1660,"sys_s":2.839543,"user_s":2.383552,"wall_s":4.946355583}}
+{"scenario":"large","tool":"fsbridge --verify fast","rep":1,"m":{"exit":0,"max_rss_kib":19836,"sys_s":6.991335,"user_s":0.047679,"wall_s":1.80565958}}
+{"scenario":"large","tool":"fsbridge --verify verified","rep":1,"m":{"exit":0,"max_rss_kib":20492,"sys_s":6.322273,"user_s":2.509942,"wall_s":2.029430449}}
+{"scenario":"large","tool":"fsbridge --verify verified -j16","rep":1,"m":{"exit":0,"max_rss_kib":20724,"sys_s":6.348719,"user_s":2.491674,"wall_s":1.972222737}}
+{"scenario":"large","tool":"fsbridge --verify fast --no-journal","rep":1,"m":{"exit":0,"max_rss_kib":20320,"sys_s":5.87678,"user_s":0.051388,"wall_s":2.218237639}}
+{"scenario":"large","tool":"cp -a --reflink=always (clone, NOT a data copy)","rep":1,"m":{"exit":0,"max_rss_kib":3812,"sys_s":0.004876,"user_s":0.000733,"wall_s":0.009552896}}
+{"scenario":"small","tool":"cp -a --reflink=never","rep":1,"m":{"exit":0,"max_rss_kib":3772,"sys_s":1.250353,"user_s":0.050197,"wall_s":2.366816968}}
+{"scenario":"small","tool":"rsync -a --whole-file (container)","rep":1,"m":{"exit":0,"max_rss_kib":1728,"sys_s":1.799956,"user_s":0.252594,"wall_s":1.737644194}}
+{"scenario":"small","tool":"fsbridge --verify fast","rep":1,"m":{"exit":0,"max_rss_kib":66912,"sys_s":3.425619,"user_s":1.864555,"wall_s":2.014648637}}
+{"scenario":"small","tool":"fsbridge --verify verified","rep":1,"m":{"exit":0,"max_rss_kib":71556,"sys_s":3.472155,"user_s":2.213951,"wall_s":2.4301323200000002}}
+{"scenario":"small","tool":"fsbridge --verify verified -j16","rep":1,"m":{"exit":0,"max_rss_kib":110268,"sys_s":5.95088,"user_s":3.631202,"wall_s":1.725025022}}
+{"scenario":"small","tool":"fsbridge --verify fast --no-journal","rep":1,"m":{"exit":0,"max_rss_kib":56492,"sys_s":3.420511,"user_s":1.7106059999999998,"wall_s":1.952796926}}
+{"scenario":"small","tool":"cp -a --reflink=always (clone, NOT a data copy)","rep":1,"m":{"exit":0,"max_rss_kib":3792,"sys_s":0.761876,"user_s":0.016491,"wall_s":0.859720244}}
+{"scenario":"image","tool":"debugfs rdump","rep":1,"m":{"exit":0,"max_rss_kib":3776,"sys_s":4.971875,"user_s":2.724476,"wall_s":9.860148641}}
+{"scenario":"image","tool":"fsbridge --verify fast","rep":1,"m":{"exit":0,"max_rss_kib":110848,"sys_s":9.967981,"user_s":2.168498,"wall_s":3.367937703}}
+{"scenario":"image","tool":"fsbridge --verify verified","rep":1,"m":{"exit":0,"max_rss_kib":112212,"sys_s":9.283008,"user_s":5.014162,"wall_s":3.612487723}}
+{"scenario":"large","tool":"cp -a --reflink=never","rep":2,"m":{"exit":0,"max_rss_kib":3728,"sys_s":1.299615,"user_s":0.003711,"wall_s":2.607626754}}
+{"scenario":"large","tool":"rsync -a --whole-file (container)","rep":2,"m":{"exit":0,"max_rss_kib":1700,"sys_s":2.847445,"user_s":2.3864710000000002,"wall_s":4.927605237}}
+{"scenario":"large","tool":"fsbridge --verify fast","rep":2,"m":{"exit":0,"max_rss_kib":20804,"sys_s":7.107729,"user_s":0.036607,"wall_s":1.793012506}}
+{"scenario":"large","tool":"fsbridge --verify verified","rep":2,"m":{"exit":0,"max_rss_kib":20616,"sys_s":6.379604,"user_s":2.401167,"wall_s":1.9905049080000001}}
+{"scenario":"large","tool":"fsbridge --verify verified -j16","rep":2,"m":{"exit":0,"max_rss_kib":20752,"sys_s":6.34048,"user_s":2.510854,"wall_s":2.008921035}}
+{"scenario":"large","tool":"fsbridge --verify fast --no-journal","rep":2,"m":{"exit":0,"max_rss_kib":20036,"sys_s":6.092113,"user_s":0.055072,"wall_s":2.235191801}}
+{"scenario":"large","tool":"cp -a --reflink=always (clone, NOT a data copy)","rep":2,"m":{"exit":0,"max_rss_kib":3756,"sys_s":0.005061,"user_s":0.0,"wall_s":0.009151411}}
+{"scenario":"small","tool":"cp -a --reflink=never","rep":2,"m":{"exit":0,"max_rss_kib":3812,"sys_s":1.326489,"user_s":0.043063,"wall_s":2.57093024}}
+{"scenario":"small","tool":"rsync -a --whole-file (container)","rep":2,"m":{"exit":0,"max_rss_kib":1480,"sys_s":1.748928,"user_s":0.266273,"wall_s":1.746023229}}
+{"scenario":"small","tool":"fsbridge --verify fast","rep":2,"m":{"exit":0,"max_rss_kib":63116,"sys_s":3.48224,"user_s":1.744478,"wall_s":1.9473077189999999}}
+{"scenario":"small","tool":"fsbridge --verify verified","rep":2,"m":{"exit":0,"max_rss_kib":69192,"sys_s":3.449802,"user_s":2.216552,"wall_s":2.397592093}}
+{"scenario":"small","tool":"fsbridge --verify verified -j16","rep":2,"m":{"exit":0,"max_rss_kib":107460,"sys_s":6.12537,"user_s":3.532072,"wall_s":1.8073717839999999}}
+{"scenario":"small","tool":"fsbridge --verify fast --no-journal","rep":2,"m":{"exit":0,"max_rss_kib":56032,"sys_s":3.315392,"user_s":1.8022939999999998,"wall_s":1.909851075}}
+{"scenario":"small","tool":"cp -a --reflink=always (clone, NOT a data copy)","rep":2,"m":{"exit":0,"max_rss_kib":3712,"sys_s":0.732009,"user_s":0.018581,"wall_s":0.833672993}}
+{"scenario":"image","tool":"debugfs rdump","rep":2,"m":{"exit":0,"max_rss_kib":3752,"sys_s":4.8244299999999996,"user_s":2.475244,"wall_s":9.437772771}}
+{"scenario":"image","tool":"fsbridge --verify fast","rep":2,"m":{"exit":0,"max_rss_kib":107264,"sys_s":10.034326,"user_s":2.190815,"wall_s":3.334581109}}
+{"scenario":"image","tool":"fsbridge --verify verified","rep":2,"m":{"exit":0,"max_rss_kib":107552,"sys_s":9.276573,"user_s":5.04129,"wall_s":3.590321975}}
+{"scenario":"large","tool":"cp -a --reflink=never","rep":3,"m":{"exit":0,"max_rss_kib":3724,"sys_s":1.289884,"user_s":0.004112,"wall_s":2.603962995}}
+{"scenario":"large","tool":"rsync -a --whole-file (container)","rep":3,"m":{"exit":0,"max_rss_kib":1912,"sys_s":2.701896,"user_s":2.177791,"wall_s":4.605365362}}
+{"scenario":"large","tool":"fsbridge --verify fast","rep":3,"m":{"exit":0,"max_rss_kib":20224,"sys_s":7.162368,"user_s":0.057416,"wall_s":1.811052357}}
+{"scenario":"large","tool":"fsbridge --verify verified","rep":3,"m":{"exit":0,"max_rss_kib":20672,"sys_s":6.392201,"user_s":2.429396,"wall_s":1.975054138}}
+{"scenario":"large","tool":"fsbridge --verify verified -j16","rep":3,"m":{"exit":0,"max_rss_kib":20492,"sys_s":6.224297,"user_s":2.366057,"wall_s":1.937580283}}
+{"scenario":"large","tool":"fsbridge --verify fast --no-journal","rep":3,"m":{"exit":0,"max_rss_kib":20508,"sys_s":5.982462,"user_s":0.047187,"wall_s":2.237652861}}
+{"scenario":"large","tool":"cp -a --reflink=always (clone, NOT a data copy)","rep":3,"m":{"exit":0,"max_rss_kib":3844,"sys_s":0.003796,"user_s":0.000904,"wall_s":0.00920283}}
+{"scenario":"small","tool":"cp -a --reflink=never","rep":3,"m":{"exit":0,"max_rss_kib":3780,"sys_s":1.258419,"user_s":0.058774,"wall_s":2.468641281}}
+{"scenario":"small","tool":"rsync -a --whole-file (container)","rep":3,"m":{"exit":0,"max_rss_kib":1508,"sys_s":1.784133,"user_s":0.243216,"wall_s":1.7382203729999999}}
+{"scenario":"small","tool":"fsbridge --verify fast","rep":3,"m":{"exit":0,"max_rss_kib":65112,"sys_s":3.417999,"user_s":1.7524440000000001,"wall_s":1.8766530019999998}}
+{"scenario":"small","tool":"fsbridge --verify verified","rep":3,"m":{"exit":0,"max_rss_kib":71312,"sys_s":3.522704,"user_s":2.209424,"wall_s":2.5767521589999998}}
+{"scenario":"small","tool":"fsbridge --verify verified -j16","rep":3,"m":{"exit":0,"max_rss_kib":102536,"sys_s":6.084629,"user_s":3.589738,"wall_s":1.736961032}}
+{"scenario":"small","tool":"fsbridge --verify fast --no-journal","rep":3,"m":{"exit":0,"max_rss_kib":56844,"sys_s":3.478054,"user_s":1.7129400000000001,"wall_s":1.9257789299999999}}
+{"scenario":"small","tool":"cp -a --reflink=always (clone, NOT a data copy)","rep":3,"m":{"exit":0,"max_rss_kib":3696,"sys_s":0.754281,"user_s":0.017012,"wall_s":0.846098191}}
+{"scenario":"image","tool":"debugfs rdump","rep":3,"m":{"exit":0,"max_rss_kib":3788,"sys_s":4.67204,"user_s":2.445602,"wall_s":9.253070746}}
+{"scenario":"image","tool":"fsbridge --verify fast","rep":3,"m":{"exit":0,"max_rss_kib":99584,"sys_s":10.204313,"user_s":2.152408,"wall_s":3.429439425}}
+{"scenario":"image","tool":"fsbridge --verify verified","rep":3,"m":{"exit":0,"max_rss_kib":110080,"sys_s":9.37805,"user_s":4.964919,"wall_s":3.596032494}}
