@@ -1,0 +1,15 @@
+[package]
+name = "fsbridge-partition"
+description = "MBR/GPT partition table parsing for FSBridge (untrusted input hardened)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fsbridge-block.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+crc32fast.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "fsbridge-ext4"
+description = "Pure-Rust read-only ext2/ext3/ext4 backend for FSBridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fsbridge-block.workspace = true
+fsbridge-core.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

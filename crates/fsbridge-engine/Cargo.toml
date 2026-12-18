@@ -1,0 +1,18 @@
+[package]
+name = "fsbridge-engine"
+description = "FSBridge universal filesystem engine: location parsing, volume opening, backend registry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fsbridge-block.workspace = true
+fsbridge-core.workspace = true
+fsbridge-partition.workspace = true
+fsbridge-probe.workspace = true
+fsbridge-ext4.workspace = true
+fsbridge-native.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,328 @@
+//! Universal filesystem engine: turns user-facing locations into readers.
+//!
+//! Location syntax:
+//!
+//! * `disk.img:/some/path` — path inside the (single) filesystem of an image
+//!   or device;
+//! * `disk.img@2:/some/path` — partition 2 of a partitioned image/device;
+//! * `disk.img` — root of the image's filesystem;
+//! * anything else — a host path (native backend).
+//!
+//! An image location is recognised only if the part before `:` / `@N` is an
+//! existing regular file or block/character device, so ordinary host paths
+//! containing `:` keep working.
+
+pub mod scan;
+
+use fsbridge_block::{open_device, BlockDevice, DeviceRef};
+use fsbridge_core::{Capabilities, FilesystemReader, FsError, Result, Support, VPath};
+use fsbridge_partition::{discover, PartitionTable, TableKind};
+use fsbridge_probe::{probe_all, FsKind, ProbeResult};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Location {
+    Image { image: PathBuf, partition: Option<u32>, path: VPath },
+    Native { path: PathBuf },
+}
+
+impl Location {
+    pub fn parse(s: &str) -> Result<Self> {
+        if let Some(loc) = Self::try_image(s)? {
+            return Ok(loc);
+        }
+        Ok(Location::Native { path: PathBuf::from(s) })
+    }
+
+    fn try_image(s: &str) -> Result<Option<Self>> {
+        // Split at the last ':' whose prefix is an existing file/device.
+        let candidates: Vec<usize> = s.match_indices(':').map(|(i, _)| i).collect();
+        for &i in candidates.iter().rev() {
+            let (img, rest) = (&s[..i], &s[i + 1..]);
+            if let Some((p, part)) = split_partition(img) {
+                if is_image_like(Path::new(p)) {
+                    return Ok(Some(Location::Image {
+                        image: p.into(),
+                        partition: part,
+                        path: VPath::parse(rest)?,
+                    }));
+                }
+            }
+        }
+        if let Some((p, part)) = split_partition(s) {
+            if is_image_like(Path::new(p)) {
+                return Ok(Some(Location::Image { image: p.into(), partition: part, path: VPath::root() }));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn is_image(&self) -> bool {
+        matches!(self, Location::Image { .. })
+    }
+}
+
+impl std::fmt::Display for Location {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Location::Image { image, partition, path } => {
+                write!(f, "{}", image.display())?;
+                if let Some(p) = partition {
+                    write!(f, "@{p}")?;
+                }
+                write!(f, ":{path}")
+            }
+            Location::Native { path } => write!(f, "{}", path.display()),
+        }
+    }
+}
+
+fn split_partition(s: &str) -> Option<(&str, Option<u32>)> {
+    if let Some(i) = s.rfind('@') {
+        if let Ok(n) = s[i + 1..].parse::<u32>() {
+            return Some((&s[..i], Some(n)));
+        }
+    }
+    Some((s, None))
+}
+
+fn is_image_like(p: &Path) -> bool {
+    if p.as_os_str().is_empty() {
+        return false;
+    }
+    match std::fs::metadata(p) {
+        Ok(m) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::FileTypeExt;
+                m.is_file() || m.file_type().is_block_device() || m.file_type().is_char_device()
+            }
+            #[cfg(not(unix))]
+            {
+                m.is_file()
+            }
+        }
+        Err(_) => false,
+    }
+}
+
+/// Result of opening an image/device volume.
+pub struct Volume {
+    pub reader: Arc<dyn FilesystemReader>,
+    pub kind: FsKind,
+    pub probe: ProbeResult,
+    pub partition: Option<u32>,
+    pub device: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceReport {
+    pub device: String,
+    pub size: u64,
+    pub sector_size: u32,
+    pub table: PartitionTable,
+    /// Filesystem found directly on the device (no partition table).
+    pub whole_device: Vec<ProbeResult>,
+    pub partitions: Vec<PartitionReport>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PartitionReport {
+    pub index: u32,
+    pub start: u64,
+    pub size: u64,
+    pub type_name: String,
+    pub name: Option<String>,
+    pub uuid: Option<String>,
+    pub filesystems: Vec<ProbeResult>,
+    pub readable: bool,
+}
+
+/// Inspect a device: partition table + signatures (never mounts or writes).
+pub fn probe_device(path: &Path) -> Result<DeviceReport> {
+    let dev = open_device(path)?;
+    let table = discover(dev.as_ref()).map_err(|e| FsError::corrupt(e.to_string()))?;
+    let mut partitions = Vec::new();
+    for p in &table.partitions {
+        let fss = table.open(&dev, p.index).map(|d| probe_all(d.as_ref())).unwrap_or_default();
+        let readable = fss.first().is_some_and(|f| backend_for(f.kind).is_some());
+        partitions.push(PartitionReport {
+            index: p.index,
+            start: p.start,
+            size: p.size,
+            type_name: p.type_name.clone(),
+            name: p.name.clone(),
+            uuid: p.uuid.clone(),
+            filesystems: fss,
+            readable,
+        });
+    }
+    let whole_device = if table.kind == TableKind::None { probe_all(dev.as_ref()) } else { vec![] };
+    Ok(DeviceReport {
+        device: dev.describe(),
+        size: dev.size(),
+        sector_size: dev.sector_size(),
+        table,
+        whole_device,
+        partitions,
+    })
+}
+
+type OpenFn = fn(DeviceRef) -> Result<Arc<dyn FilesystemReader>>;
+
+/// Backend registry: filesystem kind -> opener.
+pub fn backend_for(kind: FsKind) -> Option<OpenFn> {
+    match kind {
+        FsKind::Ext2 | FsKind::Ext3 | FsKind::Ext4 => Some(|d| Ok(Arc::new(fsbridge_ext4::Ext4Fs::open(d)?))),
+        _ => None,
+    }
+}
+
+/// Open the filesystem of an image/device, selecting a partition.
+pub fn open_volume(image: &Path, partition: Option<u32>) -> Result<Volume> {
+    let dev = open_device(image)?;
+    let table = discover(dev.as_ref()).map_err(|e| FsError::corrupt(e.to_string()))?;
+    let (vol_dev, part) = match (partition, table.kind) {
+        (Some(n), TableKind::None) => {
+            return Err(FsError::NotFound(format!("{}: no partition table, so no partition {n}", image.display())))
+        }
+        (Some(n), _) => (
+            table.open(&dev, n).ok_or_else(|| FsError::NotFound(format!("{}: no partition {n}", image.display())))?,
+            Some(n),
+        ),
+        (None, TableKind::None) => (dev.clone(), None),
+        (None, _) => {
+            // Pick the only partition carrying a readable filesystem.
+            let readable: Vec<u32> = table
+                .partitions
+                .iter()
+                .filter(|p| {
+                    table
+                        .open(&dev, p.index)
+                        .and_then(|d| fsbridge_probe::probe(d.as_ref()))
+                        .is_some_and(|r| backend_for(r.kind).is_some())
+                })
+                .map(|p| p.index)
+                .collect();
+            match readable.as_slice() {
+                [one] => (table.open(&dev, *one).expect("listed"), Some(*one)),
+                [] => {
+                    return Err(FsError::Unsupported(format!(
+                        "{}: no partition with a supported filesystem (run `fsbridge probe`)",
+                        image.display()
+                    )))
+                }
+                many => {
+                    return Err(FsError::InvalidPath(format!(
+                        "{}: several readable partitions {:?}; choose one with {}@N:",
+                        image.display(),
+                        many,
+                        image.display()
+                    )))
+                }
+            }
+        }
+    };
+    let pr = fsbridge_probe::probe(vol_dev.as_ref()).ok_or_else(|| {
+        FsError::Unsupported(format!("{}: no known filesystem signature", vol_dev.describe()))
+    })?;
+    let open = backend_for(pr.kind).ok_or_else(|| {
+        FsError::Unsupported(format!(
+            "{}: detected {} but FSBridge has no read backend for it yet (see `fsbridge capabilities`)",
+            vol_dev.describe(),
+            pr.kind.name()
+        ))
+    })?;
+    let reader = open(vol_dev.clone())?;
+    Ok(Volume { reader, kind: pr.kind, probe: pr, partition: part, device: vol_dev.describe() })
+}
+
+/// Open a location as a reader plus the path within it.
+pub fn open_location(loc: &Location) -> Result<(Arc<dyn FilesystemReader>, VPath, String)> {
+    match loc {
+        Location::Image { image, partition, path } => {
+            let v = open_volume(image, *partition)?;
+            Ok((v.reader, path.clone(), v.kind.name().to_string()))
+        }
+        Location::Native { path } => {
+            let md = std::fs::symlink_metadata(path).map_err(|e| FsError::io(path.display().to_string(), e))?;
+            if md.is_dir() {
+                Ok((Arc::new(fsbridge_native::NativeReader::new(path)?), VPath::root(), "native".into()))
+            } else {
+                // Single host file: expose its parent and select the file.
+                let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+                let name = path.file_name().ok_or_else(|| FsError::InvalidPath(path.display().to_string()))?;
+                let vp = VPath::parse(&name.to_string_lossy())?;
+                Ok((Arc::new(fsbridge_native::NativeReader::new(parent)?), vp, "native".into()))
+            }
+        }
+    }
+}
+
+/// Static capability rows for every known filesystem (implemented or not),
+/// for `fsbridge capabilities`. Unimplemented formats are listed honestly.
+pub fn all_capabilities() -> Vec<Capabilities> {
+    let mut v = vec![fsbridge_ext4::ext4_capabilities()];
+    for (fs, note) in [
+        ("ntfs", "detection only; read backend planned (P1)"),
+        ("exfat", "detection only; read backend planned (P1)"),
+        ("apfs", "detection only (container); read backend planned (P1)"),
+        ("hfsplus", "detection only"),
+        ("btrfs", "detection only"),
+        ("xfs", "detection only"),
+        ("zfs", "detection only"),
+        ("refs", "detection only"),
+    ] {
+        v.push(detection_only(fs, note));
+    }
+    v
+}
+
+pub fn detection_only(fs: &str, note: &str) -> Capabilities {
+    let mut c = fsbridge_ext4::ext4_capabilities();
+    c.filesystem = fs.into();
+    c.backend = "none".into();
+    for s in [
+        &mut c.metadata,
+        &mut c.directory_listing,
+        &mut c.file_reading,
+        &mut c.random_access,
+        &mut c.symlinks,
+        &mut c.hard_links,
+        &mut c.extended_attributes,
+        &mut c.acl,
+        &mut c.sparse_files,
+        &mut c.compression,
+        &mut c.encryption,
+        &mut c.write,
+    ] {
+        *s = Support::No;
+    }
+    c.detection = Support::Full;
+    c.notes = vec![note.into()];
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parse_locations() {
+        let d = tempfile::tempdir().unwrap();
+        let img = d.path().join("disk.img");
+        std::fs::write(&img, b"x").unwrap();
+        let s = format!("{}@2:/a/b", img.display());
+        assert_eq!(
+            Location::parse(&s).unwrap(),
+            Location::Image { image: img.clone(), partition: Some(2), path: VPath::parse("/a/b").unwrap() }
+        );
+        let s = format!("{}", img.display());
+        assert!(Location::parse(&s).unwrap().is_image());
+        assert_eq!(
+            Location::parse("./not:an:image").unwrap(),
+            Location::Native { path: "./not:an:image".into() }
+        );
+    }
+}

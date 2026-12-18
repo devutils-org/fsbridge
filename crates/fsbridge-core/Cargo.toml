@@ -1,0 +1,14 @@
+[package]
+name = "fsbridge-core"
+description = "FSBridge core model: normalized metadata, filesystem traits, capabilities"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fsbridge-block.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

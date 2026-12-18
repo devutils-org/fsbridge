@@ -1,0 +1,398 @@
+use crate::{host_path, io_err, platform};
+use fsbridge_core::{
+    Capabilities, FileSink, FileType, FilesystemWriter, FsError, Metadata, Result, VPath,
+    WriteOptions, Xattr,
+};
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+/// Writes into a host directory. Never overwrites existing entries.
+pub struct NativeWriter {
+    root: PathBuf,
+    caps: OnceLock<Capabilities>,
+    safe_dirs: Mutex<HashSet<PathBuf>>,
+}
+
+impl NativeWriter {
+    /// `root` must exist (it is created if missing, including parents).
+    pub fn new(root: impl AsRef<Path>) -> Result<Self> {
+        let root = root.as_ref().to_path_buf();
+        std::fs::create_dir_all(&root).map_err(|e| io_err(&root, e))?;
+        let m = std::fs::metadata(&root).map_err(|e| io_err(&root, e))?;
+        if !m.is_dir() {
+            return Err(FsError::NotADirectory(root.display().to_string()));
+        }
+        let mut safe = HashSet::new();
+        safe.insert(root.clone());
+        Ok(Self { root, caps: OnceLock::new(), safe_dirs: Mutex::new(safe) })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Temporary name used while a file is being written (deterministic, so
+    /// an interrupted transfer can resume it).
+    pub fn temp_name(final_name: &[u8]) -> String {
+        let h = blake3::hash(final_name).to_hex();
+        format!(".fsbridge-{}.part", &h[..20])
+    }
+
+    /// Verify every ancestor of `p` (below root) is a real directory, not a
+    /// symlink, so writes cannot escape the destination tree.
+    fn check_parent(&self, p: &VPath) -> Result<PathBuf> {
+        let parent = p.parent().ok_or_else(|| FsError::InvalidPath("cannot write the root itself".into()))?;
+        let mut cur = self.root.clone();
+        for c in parent.components() {
+            cur.push(platform::os_name(c.as_bytes())?);
+            if self.safe_dirs.lock().unwrap_or_else(|e| e.into_inner()).contains(&cur) {
+                continue;
+            }
+            let m = std::fs::symlink_metadata(&cur).map_err(|e| io_err(&cur, e))?;
+            if m.file_type().is_symlink() {
+                return Err(FsError::InvalidPath(format!(
+                    "refusing to write through symlink {} in destination",
+                    cur.display()
+                )));
+            }
+            if !m.is_dir() {
+                return Err(FsError::NotADirectory(cur.display().to_string()));
+            }
+            self.safe_dirs.lock().unwrap_or_else(|e| e.into_inner()).insert(cur.clone());
+        }
+        Ok(cur)
+    }
+}
+
+pub struct NativeSink {
+    file: Option<File>,
+    tmp: PathBuf,
+    dest: PathBuf,
+    parent: PathBuf,
+    pos: u64,
+    existing: u64,
+    durable: bool,
+}
+
+impl Write for NativeSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.as_mut().expect("sink used after commit").write(buf)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.as_mut().expect("sink used after commit").flush()
+    }
+}
+
+impl FileSink for NativeSink {
+    fn skip_hole(&mut self, len: u64) -> std::io::Result<()> {
+        let f = self.file.as_mut().expect("sink used after commit");
+        f.seek(SeekFrom::Current(len as i64))?;
+        self.pos += len;
+        Ok(())
+    }
+    fn commit(mut self: Box<Self>) -> Result<()> {
+        let f = self.file.take().expect("double commit");
+        // Make trailing holes part of the file size.
+        let len = f.metadata().map_err(|e| io_err(&self.tmp, e))?.len();
+        if len < self.pos {
+            f.set_len(self.pos).map_err(|e| io_err(&self.tmp, e))?;
+        }
+        if self.durable {
+            f.sync_all().map_err(|e| io_err(&self.tmp, e))?;
+        }
+        drop(f);
+        platform::rename_noreplace(&self.tmp, &self.dest)?;
+        if self.durable {
+            platform::sync_dir(&self.parent).map_err(|e| io_err(&self.parent, e))?;
+        }
+        Ok(())
+    }
+    fn abort(mut self: Box<Self>) {
+        self.file.take();
+        let _ = std::fs::remove_file(&self.tmp);
+    }
+    fn temp_path(&self) -> &Path {
+        &self.tmp
+    }
+    fn existing_len(&self) -> u64 {
+        self.existing
+    }
+    fn truncate_to(&mut self, len: u64) -> std::io::Result<()> {
+        let f = self.file.as_mut().expect("sink used after commit");
+        f.set_len(len)?;
+        f.seek(SeekFrom::Start(len))?;
+        self.pos = len;
+        Ok(())
+    }
+    fn checkpoint(&mut self) -> std::io::Result<()> {
+        let f = self.file.as_mut().expect("sink used after commit");
+        f.flush()?;
+        f.sync_data()
+    }
+    fn read_back(&mut self, cold: bool) -> std::io::Result<Box<dyn std::io::Read + '_>> {
+        let f = self.file.as_mut().expect("sink used after commit");
+        f.flush()?;
+        let len = f.metadata()?.len();
+        if len < self.pos {
+            f.set_len(self.pos)?;
+        }
+        if cold {
+            f.sync_all()?;
+            platform::drop_cache(f);
+        }
+        let r = f.try_clone()?;
+        Ok(Box::new(PositionalReader { f: r, off: 0 }))
+    }
+}
+
+/// Reads a file from offset 0 using positional reads (does not disturb the
+/// sink's write cursor).
+struct PositionalReader {
+    f: File,
+    off: u64,
+}
+
+impl std::io::Read for PositionalReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = platform::pread(&self.f, buf, self.off)?;
+        self.off += n as u64;
+        Ok(n)
+    }
+}
+
+impl FilesystemWriter for NativeWriter {
+    fn capabilities(&self) -> Capabilities {
+        self.caps.get_or_init(|| crate::probe::probe_capabilities(&self.root)).clone()
+    }
+
+    fn exists(&self, path: &VPath) -> Result<Option<Metadata>> {
+        let p = host_path(&self.root, path)?;
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) => Ok(Some(platform::metadata_from_std(&m))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_err(&p, e)),
+        }
+    }
+
+    fn create_dir(&self, path: &VPath) -> Result<()> {
+        if path.is_root() {
+            return Ok(());
+        }
+        let parent = self.check_parent(path)?;
+        let p = parent.join(platform::os_name(path.file_name().unwrap().as_bytes())?);
+        match std::fs::create_dir(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let m = std::fs::symlink_metadata(&p).map_err(|e| io_err(&p, e))?;
+                if !m.is_dir() || m.file_type().is_symlink() {
+                    return Err(FsError::AlreadyExists(p.display().to_string()));
+                }
+            }
+            Err(e) => return Err(io_err(&p, e)),
+        }
+        self.safe_dirs.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
+        Ok(())
+    }
+
+    fn create_file(&self, path: &VPath, opts: &WriteOptions) -> Result<Box<dyn FileSink>> {
+        let parent = self.check_parent(path)?;
+        let name = path.file_name().ok_or_else(|| FsError::InvalidPath(path.to_string()))?;
+        let dest = parent.join(platform::os_name(name.as_bytes())?);
+        if std::fs::symlink_metadata(&dest).is_ok() {
+            return Err(FsError::AlreadyExists(dest.display().to_string()));
+        }
+        let tmp = parent.join(Self::temp_name(name.as_bytes()));
+        let mut existing = 0;
+        let file = if opts.resume && tmp.exists() {
+            let m = std::fs::symlink_metadata(&tmp).map_err(|e| io_err(&tmp, e))?;
+            if !m.is_file() {
+                return Err(FsError::AlreadyExists(tmp.display().to_string()));
+            }
+            existing = m.len();
+            let mut f = std::fs::OpenOptions::new().write(true).read(true).open(&tmp).map_err(|e| io_err(&tmp, e))?;
+            f.seek(SeekFrom::Start(existing)).map_err(|e| io_err(&tmp, e))?;
+            f
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .read(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|e| io_err(&tmp, e))?;
+            if let Some(h) = opts.size_hint {
+                // Reserve nothing but validate the size is representable (FAT 4 GiB).
+                if let Some(max) = self.capabilities().max_file_size {
+                    if h > max {
+                        drop(f);
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(FsError::Unsupported(format!(
+                            "file of {h} bytes exceeds destination maximum {max}"
+                        )));
+                    }
+                }
+            }
+            f
+        };
+        Ok(Box::new(NativeSink {
+            file: Some(file),
+            tmp,
+            dest,
+            parent,
+            pos: existing,
+            existing,
+            durable: opts.durable,
+        }))
+    }
+
+    fn symlink(&self, path: &VPath, target: &[u8]) -> Result<()> {
+        let parent = self.check_parent(path)?;
+        let p = parent.join(platform::os_name(path.file_name().unwrap().as_bytes())?);
+        platform::symlink(target, &p)
+    }
+
+    fn hard_link(&self, existing: &VPath, new: &VPath) -> Result<()> {
+        self.check_parent(existing)?;
+        let parent = self.check_parent(new)?;
+        let src = host_path(&self.root, existing)?;
+        let dst = parent.join(platform::os_name(new.file_name().unwrap().as_bytes())?);
+        std::fs::hard_link(&src, &dst).map_err(|e| io_err(&dst, e))
+    }
+
+    fn apply_metadata(&self, path: &VPath, md: &Metadata, apply_owner: bool) -> Result<Vec<String>> {
+        let p = host_path(&self.root, path)?;
+        let caps = self.capabilities();
+        let mut notes = Vec::new();
+        let is_link = md.file_type == FileType::Symlink;
+        let mut owner_applied = false;
+        if apply_owner && caps.ownership {
+            if let (Some(u), Some(g)) = (md.uid, md.gid) {
+                match platform::lchown(&p, u, g) {
+                    Ok(()) => owner_applied = true,
+                    Err(e) => notes.push(format!("ownership not applied: {e}")),
+                }
+            }
+        }
+        if let (Some(mode), false) = (md.mode, is_link) {
+            let mut m = mode;
+            if !owner_applied && m & 0o6000 != 0 {
+                m &= !0o6000;
+                notes.push("setuid/setgid bits dropped (ownership not preserved)".into());
+            }
+            if caps.posix_mode || cfg!(windows) {
+                if let Err(e) = platform::chmod(&p, m) {
+                    notes.push(format!("mode not applied: {e}"));
+                }
+            }
+        }
+        if md.mtime.is_some() || md.atime.is_some() {
+            if let Err(e) = platform::set_times(&p, md.atime, md.mtime) {
+                notes.push(format!("timestamps not applied: {e}"));
+            }
+        }
+        if let (Some(b), false) = (md.btime, is_link) {
+            match platform::set_btime(&p, b) {
+                Ok(true) => {}
+                Ok(false) => notes.push("birth time not settable on this host".into()),
+                Err(e) => notes.push(format!("birth time not applied: {e}")),
+            }
+        }
+        Ok(notes)
+    }
+
+    fn set_xattr(&self, path: &VPath, x: &Xattr) -> Result<()> {
+        let p = host_path(&self.root, path)?;
+        platform::set_xattr(&p, &x.name, &x.value)
+    }
+
+    fn open_read(&self, path: &VPath) -> Result<Box<dyn std::io::Read + Send>> {
+        let p = host_path(&self.root, path)?;
+        Ok(Box::new(File::open(&p).map_err(|e| io_err(&p, e))?))
+    }
+
+    fn available_space(&self) -> Option<u64> {
+        platform::available_space(&self.root)
+    }
+
+    fn read_xattrs(&self, path: &VPath) -> Result<Vec<Xattr>> {
+        let p = host_path(&self.root, path)?;
+        Ok(platform::list_xattrs(&p)?.into_iter().map(|(name, value)| Xattr { name, value }).collect())
+    }
+
+    fn read_link(&self, path: &VPath) -> Result<Vec<u8>> {
+        let p = host_path(&self.root, path)?;
+        platform::link_target_bytes(&p).map_err(|e| io_err(&p, e))
+    }
+
+    fn remove_file(&self, path: &VPath) -> Result<()> {
+        let p = host_path(&self.root, path)?;
+        std::fs::remove_file(&p).map_err(|e| io_err(&p, e))
+    }
+
+    fn create_special(&self, path: &VPath, md: &Metadata) -> Result<()> {
+        let parent = self.check_parent(path)?;
+        let p = parent.join(platform::os_name(path.file_name().unwrap().as_bytes())?);
+        match md.file_type {
+            FileType::Fifo => platform::mkfifo(&p, md.mode.unwrap_or(0o644) & 0o777),
+            _ => Err(FsError::Unsupported(format!(
+                "{:?} nodes are not created (requires privileges, security-sensitive)",
+                md.file_type
+            ))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn never_overwrites_and_commits_atomically() {
+        let d = tempfile::tempdir().unwrap();
+        let w = NativeWriter::new(d.path()).unwrap();
+        let p = VPath::parse("/a.txt").unwrap();
+        let mut s = w.create_file(&p, &WriteOptions::default()).unwrap();
+        s.write_all(b"hello").unwrap();
+        s.skip_hole(10).unwrap();
+        assert!(!d.path().join("a.txt").exists(), "final name must not exist before commit");
+        s.commit().unwrap();
+        assert_eq!(std::fs::metadata(d.path().join("a.txt")).unwrap().len(), 15);
+        assert!(matches!(w.create_file(&p, &WriteOptions::default()), Err(FsError::AlreadyExists(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlinked_parent() {
+        let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), d.path().join("evil")).unwrap();
+        let w = NativeWriter::new(d.path()).unwrap();
+        let r = w.create_file(&VPath::parse("/evil/x").unwrap(), &WriteOptions::default());
+        assert!(matches!(r, Err(FsError::InvalidPath(_))));
+        assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn resume_reopens_part() {
+        let d = tempfile::tempdir().unwrap();
+        let w = NativeWriter::new(d.path()).unwrap();
+        let p = VPath::parse("/big").unwrap();
+        let mut s = w.create_file(&p, &WriteOptions::default()).unwrap();
+        s.write_all(&[1u8; 100]).unwrap();
+        s.checkpoint().unwrap();
+        drop(s); // simulated crash: no commit, no abort
+        let opts = WriteOptions { resume: true, ..Default::default() };
+        let mut s = w.create_file(&p, &opts).unwrap();
+        assert_eq!(s.existing_len(), 100);
+        s.write_all(&[2u8; 5]).unwrap();
+        s.commit().unwrap();
+        let v = std::fs::read(d.path().join("big")).unwrap();
+        assert_eq!(v.len(), 105);
+        assert_eq!(v[104], 2);
+    }
+}

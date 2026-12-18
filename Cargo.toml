@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.80"
+repository = "https://github.com/devutils/fsbridge"
+
+[workspace.dependencies]
+fsbridge-block = { path = "crates/fsbridge-block" }
+fsbridge-core = { path = "crates/fsbridge-core" }
+fsbridge-partition = { path = "crates/fsbridge-partition" }
+fsbridge-probe = { path = "crates/fsbridge-probe" }
+fsbridge-ext4 = { path = "crates/fsbridge-ext4" }
+fsbridge-fat = { path = "crates/fsbridge-fat" }
+fsbridge-native = { path = "crates/fsbridge-native" }
+fsbridge-metadata = { path = "crates/fsbridge-metadata" }
+fsbridge-integrity = { path = "crates/fsbridge-integrity" }
+fsbridge-transfer = { path = "crates/fsbridge-transfer" }
+fsbridge-engine = { path = "crates/fsbridge-engine" }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+blake3 = "1"
+sha2 = "0.10"
+crc32fast = "1"
+unicode-normalization = "0.1"
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+tempfile = "3"
+proptest = "1"
+libc = "0.2"
+
+[profile.release]
+debug = 1
+lto = "thin"
+codegen-units = 4

@@ -1,0 +1,19 @@
+[package]
+name = "fsbridge-metadata"
+description = "Metadata translation, capability negotiation and name collision handling for FSBridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fsbridge-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-normalization.workspace = true
+blake3.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

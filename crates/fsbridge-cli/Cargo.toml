@@ -1,0 +1,34 @@
+[package]
+name = "fsbridge-cli"
+description = "FSBridge command-line interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fsbridge"
+path = "src/main.rs"
+
+[dependencies]
+fsbridge-block.workspace = true
+fsbridge-core.workspace = true
+fsbridge-partition.workspace = true
+fsbridge-probe.workspace = true
+fsbridge-engine.workspace = true
+fsbridge-native.workspace = true
+fsbridge-metadata.workspace = true
+fsbridge-integrity.workspace = true
+fsbridge-transfer.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+ctrlc = "3"
+
+[dev-dependencies]
+fsbridge-testkit = { path = "../fsbridge-testkit" }
+fsbridge-ext4.workspace = true
+tempfile.workspace = true
+
+blake3.workspace = true

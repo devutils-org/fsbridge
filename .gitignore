@@ -1,0 +1,4 @@
+target/
+/fixtures/generated/
+/benchmarks/work/
+*.img

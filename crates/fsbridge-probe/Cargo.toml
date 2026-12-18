@@ -1,0 +1,13 @@
+[package]
+name = "fsbridge-probe"
+description = "Filesystem signature detection for FSBridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fsbridge-block.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
