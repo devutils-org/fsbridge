@@ -3,3 +3,4 @@ target/
 /benchmarks/work/
 *.img
 /.claude/
+/upstream-reports/
