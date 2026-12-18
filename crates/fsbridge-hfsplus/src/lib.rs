@@ -16,10 +16,16 @@
 //! * Hard links (`hlnk`/`hfs+` → `iNode<n>` in the private data folder) and
 //!   directory hard links (`fdrp`/`MACS` → `dir_<n>`) are resolved; the
 //!   private folders (and the journal files of a journaled volume) are
-//!   hidden from the root listing.
+//!   hidden from the root listing. Each path through a directory hard link
+//!   gets its own node id (a "view"); see `Views`.
+//! * Two on-disk names exposed as the same name (`a/b` and `a:b`, NUL and
+//!   U+2400) make the folder listing fail with `Unsupported` instead of one
+//!   name hiding the other.
 //! * Extended attributes: inline and fork-data attributes of the attributes
 //!   B-tree, the Finder info (when non-zero) and the resource fork, as
-//!   `user.*` names (`user.com.apple.ResourceFork`, ...).
+//!   `user.*` names (`user.com.apple.ResourceFork`, ...). Per call, values
+//!   are capped (64 MiB each, [`MAX_XATTRS_TOTAL`] in all) and fork-data
+//!   values sharing allocation blocks are refused.
 //! * decmpfs (HFS+ transparent compression) is refused with `Unsupported`.
 //! * The journal is never replayed; a non-empty journal is reported.
 
@@ -43,7 +49,7 @@ use fsbridge_core::{
     NodeId, Result, Support, VolumeInfo, Xattr,
 };
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 pub use volume::{apm_partitions, detect, locate, ApmPartition, Location, VolumeHeader};
 
@@ -54,10 +60,14 @@ const CNID_CATALOG: u32 = 4;
 const CNID_ATTRIBUTES: u32 = 8;
 /// Largest extended attribute (or resource fork) returned in memory.
 pub const MAX_XATTR: u64 = 64 << 20;
+/// Largest total of extended-attribute bytes (resource fork included)
+/// returned by one `xattrs()` call.
+pub const MAX_XATTRS_TOTAL: u64 = 2 * MAX_XATTR;
 const MAX_SYMLINK: u64 = 64 << 10;
 const CACHE_MAX: usize = 1 << 18;
 
 const PRIV_FILES: &str = "\0\0\0\0HFS+ Private Data";
+const DECMPFS: &str = "com.apple.decmpfs";
 const PRIV_DIRS: &str = ".HFS+ Private Directory Data\r";
 
 fn corrupt(m: impl Into<String>) -> FsError {
@@ -84,6 +94,26 @@ pub struct HfsPlusFs {
     priv_dirs: Option<u32>,
     records: Mutex<HashMap<u32, Arc<Record>>>,
     forks: Mutex<HashMap<(u32, u8), Arc<Mapped>>>,
+    xattr_budget: u64,
+    views: Mutex<Views>,
+}
+
+/// First node id of the directory views created for directory hard links.
+const VIEW_BASE: u64 = 1 << 32;
+/// Most directory views kept (each is a few dozen bytes).
+const MAX_VIEWS: usize = 1 << 22;
+
+/// Directories reached through a directory hard link get a node id of their
+/// own per path (a "view"), so that a walker keyed on node ids (like the
+/// transfer planner, which treats a directory node seen twice as a cycle)
+/// sees two links to one folder as two directories, while a link to one of
+/// its own ancestors still comes back as that ancestor's node id.
+#[derive(Default)]
+struct Views {
+    /// `(parent node, catalog record CNID)` -> view node id.
+    ids: HashMap<(NodeId, u32), NodeId>,
+    /// View `VIEW_BASE + i`: `(parent node, target folder CNID)`.
+    nodes: Vec<(NodeId, u32)>,
 }
 
 impl HfsPlusFs {
@@ -141,6 +171,8 @@ impl HfsPlusFs {
             priv_dirs: None,
             records: Mutex::new(HashMap::new()),
             forks: Mutex::new(HashMap::new()),
+            xattr_budget: MAX_XATTRS_TOTAL,
+            views: Mutex::new(Views::default()),
             hdr,
         };
         let cat_map = fs.map_fork(CNID_CATALOG, FORK_DATA, &fs.hdr.catalog_file.clone())?;
@@ -190,6 +222,12 @@ impl HfsPlusFs {
     /// Where the volume was found (offset, APM entry, wrapper).
     pub fn location(&self) -> &Location {
         &self.location
+    }
+
+    /// Cap on the bytes of extended attributes returned by one `xattrs()`
+    /// call (default [`MAX_XATTRS_TOTAL`]).
+    pub fn set_xattr_budget(&mut self, bytes: u64) {
+        self.xattr_budget = bytes;
     }
 
     pub fn header(&self) -> &VolumeHeader {
@@ -500,25 +538,79 @@ impl HfsPlusFs {
         Ok(t)
     }
 
-    /// Directory entry for a child record. Hard links are resolved to
-    /// their target's CNID; a link that cannot be resolved keeps its own
-    /// CNID so the error surfaces on that entry only (metadata/read fail).
-    fn entry(&self, name: FsName, c: Arc<Record>) -> DirEntry {
-        match self.resolve(c.clone()) {
-            Ok(t) => DirEntry {
-                name,
-                node: NodeId::from(t.cnid),
-                file_type: Some(Self::file_type(&t)),
-            },
+    /// Directory entry for a child record listed in `dir`. Hard links are
+    /// resolved to their target's CNID; directories reached through a
+    /// directory hard link get a view node id (see [`Views`]). A link that
+    /// cannot be resolved keeps its own CNID so the error surfaces on that
+    /// entry only (metadata/read fail).
+    fn entry(&self, dir: NodeId, name: FsName, c: Arc<Record>) -> Result<DirEntry> {
+        Ok(match self.resolve(c.clone()) {
+            Ok(t) => {
+                let node = if t.is_folder && (c.is_dir_hard_link() || dir >= VIEW_BASE) {
+                    self.view(dir, c.cnid, t.cnid)?
+                } else {
+                    NodeId::from(t.cnid)
+                };
+                DirEntry {
+                    name,
+                    node,
+                    file_type: Some(Self::file_type(&t)),
+                }
+            }
             Err(_) => DirEntry {
                 name,
                 node: NodeId::from(c.cnid),
                 file_type: None,
             },
+        })
+    }
+
+    /// View node id of folder `target` (catalog record `rec`) listed in
+    /// `dir`. If `target` is already on the path to `dir` (a directory hard
+    /// link to an ancestor), that ancestor's node id is returned: a cycle.
+    fn view(&self, dir: NodeId, rec: u32, target: u32) -> Result<NodeId> {
+        let mut g = lock(&self.views);
+        let mut p = dir;
+        for _ in 0..=MAX_VIEWS {
+            if p < VIEW_BASE {
+                if p == NodeId::from(target) {
+                    return Ok(p);
+                }
+                break;
+            }
+            let Some(&(pp, t)) = usize::try_from(p - VIEW_BASE)
+                .ok()
+                .and_then(|i| g.nodes.get(i))
+            else {
+                return Err(FsError::NotFound(format!("node {dir}")));
+            };
+            if t == target {
+                return Ok(p);
+            }
+            p = pp;
         }
+        if let Some(&id) = g.ids.get(&(dir, rec)) {
+            return Ok(id);
+        }
+        if g.nodes.len() >= MAX_VIEWS {
+            return Err(FsError::Unsupported(format!(
+                "more than {MAX_VIEWS} directory paths through directory hard links"
+            )));
+        }
+        let id = VIEW_BASE + g.nodes.len() as u64;
+        g.nodes.push((dir, target));
+        g.ids.insert((dir, rec), id);
+        Ok(id)
     }
 
     fn node(&self, node: NodeId) -> Result<Arc<Record>> {
+        if node >= VIEW_BASE {
+            let t = usize::try_from(node - VIEW_BASE)
+                .ok()
+                .and_then(|i| lock(&self.views).nodes.get(i).map(|v| v.1))
+                .ok_or_else(|| FsError::NotFound(format!("node {node}")))?;
+            return self.resolve(self.record(t)?);
+        }
         let cnid = u32::try_from(node).map_err(|_| FsError::NotFound(format!("node {node}")))?;
         if cnid < ROOT_FOLDER {
             return Err(FsError::NotFound(format!("node {node}")));
@@ -553,8 +645,18 @@ impl HfsPlusFs {
 
     // ---- attributes --------------------------------------------------
 
-    /// Raw attributes of `cnid` from the attributes B-tree: `(name, value)`.
-    fn attributes(&self, cnid: u32) -> Result<Vec<(String, Vec<u8>)>> {
+    /// Raw attributes of `cnid` from the attributes B-tree: `(name, value)`,
+    /// only those whose on-disk name passes `want`. The values returned
+    /// are charged against `budget` (bytes left; exceeding it is
+    /// `Unsupported`), and fork-data values that share allocation blocks
+    /// are refused as corrupt, so a small image cannot make one call
+    /// return the same blocks many times over.
+    fn attributes(
+        &self,
+        cnid: u32,
+        want: &dyn Fn(&[u16]) -> bool,
+        budget: &mut u64,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
         let Some(t) = &self.attributes else {
             return Ok(Vec::new());
         };
@@ -563,6 +665,10 @@ impl HfsPlusFs {
             Fork(ForkData, Vec<[fork::Extent; 8]>),
         }
         let mut list: Vec<(Vec<u16>, Val)> = Vec::new();
+        // Number of records seen for this CNID (wanted or not).
+        let mut seen = 0usize;
+        let mut last_name: Vec<u16> = Vec::new();
+        let mut last_wanted = false;
         t.scan(
             &self.vol,
             &|k| {
@@ -578,6 +684,10 @@ impl HfsPlusFs {
                 if be32(k, 2) != cnid {
                     return Ok(false);
                 }
+                seen += 1;
+                if seen > 1 << 17 {
+                    return Err(corrupt("too many attribute records"));
+                }
                 let n = usize::from(be16(k, 10));
                 if n > 255 || 12 + 2 * n > k.len() {
                     return Err(corrupt("attribute name length out of range"));
@@ -586,7 +696,31 @@ impl HfsPlusFs {
                 if d.len() < 4 {
                     return Err(corrupt("attribute record too short"));
                 }
-                match be32(d, 0) {
+                let kind = be32(d, 0);
+                if kind == 0x30 {
+                    if d.len() < 72 {
+                        return Err(corrupt("attribute extents record too short"));
+                    }
+                    if name != last_name {
+                        return Err(corrupt("attribute extents record without its fork record"));
+                    }
+                    if !last_wanted {
+                        return Ok(true);
+                    }
+                    return match list.last_mut() {
+                        Some((ln, Val::Fork(_, more))) if *ln == name => {
+                            if more.len() >= 1 << 16 {
+                                return Err(corrupt("too many attribute extents"));
+                            }
+                            more.push(parse_extent_record(&d[8..72]));
+                            Ok(true)
+                        }
+                        _ => Err(corrupt("attribute extents record without its fork record")),
+                    };
+                }
+                last_wanted = want(&name);
+                last_name.clone_from(&name);
+                match kind {
                     0x10 => {
                         if d.len() < 16 {
                             return Err(corrupt("inline attribute too short"));
@@ -595,30 +729,16 @@ impl HfsPlusFs {
                         if 16 + size > d.len() {
                             return Err(corrupt("inline attribute larger than its record"));
                         }
-                        list.push((name, Val::Inline(d[16..16 + size].to_vec())));
+                        if last_wanted {
+                            list.push((name, Val::Inline(d[16..16 + size].to_vec())));
+                        }
                     }
                     0x20 => {
                         if d.len() < 88 {
                             return Err(corrupt("fork attribute too short"));
                         }
-                        list.push((name, Val::Fork(ForkData::parse(&d[8..88]), vec![])));
-                    }
-                    0x30 => {
-                        if d.len() < 72 {
-                            return Err(corrupt("attribute extents record too short"));
-                        }
-                        match list.last_mut() {
-                            Some((ln, Val::Fork(_, more))) if *ln == name => {
-                                if more.len() >= 1 << 16 {
-                                    return Err(corrupt("too many attribute extents"));
-                                }
-                                more.push(parse_extent_record(&d[8..72]));
-                            }
-                            _ => {
-                                return Err(corrupt(
-                                    "attribute extents record without its fork record",
-                                ))
-                            }
+                        if last_wanted {
+                            list.push((name, Val::Fork(ForkData::parse(&d[8..88]), vec![])));
                         }
                     }
                     t => return Err(corrupt(format!("unknown attribute record type {t:#x}"))),
@@ -629,17 +749,31 @@ impl HfsPlusFs {
                 Ok(true)
             },
         )?;
-        let mut out = Vec::with_capacity(list.len());
+        // Map every value first (charging the budget), then refuse values
+        // sharing blocks, then read.
+        let mut mapped: Vec<(String, std::result::Result<Vec<u8>, Mapped>)> =
+            Vec::with_capacity(list.len());
+        let mut used: Vec<(u64, u64, usize)> = Vec::new();
         for (name, v) in list {
             let name = String::from_utf16_lossy(&name);
+            let size = match &v {
+                Val::Inline(b) => b.len() as u64,
+                Val::Fork(fd, _) => fd.logical_size,
+            };
+            if size > MAX_XATTR {
+                return Err(FsError::Unsupported(format!(
+                    "extended attribute {name:?} of CNID {cnid} is larger than {MAX_XATTR} bytes"
+                )));
+            }
+            *budget = budget.checked_sub(size).ok_or_else(|| {
+                FsError::Unsupported(format!(
+                    "extended attributes of CNID {cnid} exceed {} bytes in total",
+                    self.xattr_budget
+                ))
+            })?;
             let value = match v {
-                Val::Inline(b) => b,
+                Val::Inline(b) => Ok(b),
                 Val::Fork(fd, more) => {
-                    if fd.logical_size > MAX_XATTR {
-                        return Err(FsError::Unsupported(format!(
-                            "extended attribute {name:?} of CNID {cnid} is larger than {MAX_XATTR} bytes"
-                        )));
-                    }
                     let needed = fd.logical_size.div_ceil(self.vol.block_size);
                     let mut m = Mapped {
                         logical_size: fd.logical_size,
@@ -657,8 +791,33 @@ impl HfsPlusFs {
                             "extended attribute {name:?}: extents shorter than its size"
                         )));
                     }
-                    self.vol.read_exact(&m, 0, fd.logical_size as usize)?
+                    // Only the blocks holding the value (the last run may
+                    // be longer than needed).
+                    for &(l, p, n) in &m.runs {
+                        let n = u64::from(n).min(needed.saturating_sub(l));
+                        if n > 0 {
+                            used.push((u64::from(p), u64::from(p) + n, mapped.len()));
+                        }
+                    }
+                    Err(m)
                 }
+            };
+            mapped.push((name, value));
+        }
+        used.sort_unstable();
+        for w in used.windows(2) {
+            if w[1].0 < w[0].1 {
+                return Err(corrupt(format!(
+                    "extended attributes {:?} and {:?} of CNID {cnid} share allocation blocks",
+                    mapped[w[0].2].0, mapped[w[1].2].0
+                )));
+            }
+        }
+        let mut out = Vec::with_capacity(mapped.len());
+        for (name, v) in mapped {
+            let value = match v {
+                Ok(b) => b,
+                Err(m) => self.vol.read_exact(&m, 0, m.logical_size as usize)?,
             };
             out.push((name, value));
         }
@@ -666,12 +825,15 @@ impl HfsPlusFs {
     }
 
     /// decmpfs header of a compressed file: `(type, uncompressed size)`.
+    /// Only the `com.apple.decmpfs` attribute is read.
     fn decmpfs(&self, r: &Record) -> Result<Option<(u32, u64)>> {
         if !r.compressed() {
             return Ok(None);
         }
-        for (n, v) in self.attributes(r.cnid)? {
-            if n == "com.apple.decmpfs" && v.len() >= 16 && &v[0..4] == b"fpmc" {
+        let key = utf16(DECMPFS);
+        let mut budget = MAX_XATTR;
+        for (_, v) in self.attributes(r.cnid, &|n| n == key.as_slice(), &mut budget)? {
+            if v.len() >= 16 && &v[0..4] == b"fpmc" {
                 let t = u32::from_le_bytes([v[4], v[5], v[6], v[7]]);
                 let mut s = [0u8; 8];
                 s.copy_from_slice(&v[8..16]);
@@ -732,6 +894,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Two on-disk names of one folder that are exposed as the same name.
+fn ambiguous_name(folder: u32, exposed: &[u8]) -> FsError {
+    FsError::Unsupported(format!(
+        "folder CNID {folder} holds two names both exposed as {:?} (an on-disk ':' or \
+         U+2400 next to '/' or NUL): refused rather than hiding one of them",
+        String::from_utf8_lossy(exposed)
+    ))
+}
+
 /// Map a fork from its inline extents only.
 fn map_inline(vol: &Vol, fd: &ForkData, what: &str) -> Result<Mapped> {
     let needed = fd.logical_size.div_ceil(vol.block_size);
@@ -745,11 +916,14 @@ fn map_inline(vol: &Vol, fd: &ForkData, what: &str) -> Result<Mapped> {
     Ok(m)
 }
 
-fn xattr_name(n: &str) -> String {
-    if n.starts_with("user.") {
-        n.to_string()
-    } else {
-        format!("user.{n}")
+/// Exposed name of the on-disk attribute `n`: `user.` is prepended unless
+/// `n` already starts with it, except when the shortened form would collide
+/// (on-disk `foo` and `user.foo` become `user.foo` and `user.user.foo`).
+/// Injective over the on-disk names `raw` of one file.
+fn xattr_name(n: &str, raw: &HashSet<&str>) -> String {
+    match n.strip_prefix("user.") {
+        Some(rest) if !raw.contains(rest) => n.to_string(),
+        _ => format!("user.{n}"),
     }
 }
 
@@ -769,13 +943,17 @@ pub fn hfsplus_capabilities() -> Capabilities {
         random_access: Support::Full,
         symlinks: Support::Full,
         hard_links: Support::partial(
-            "file (iNode) and directory (dir_) hard links resolved per TN1150; validated with \
-             hfsfuse on an edited volume only, not on hard links written by macOS",
+            "file (iNode) and directory (dir_) hard links resolved per TN1150; each path through \
+             a directory hard link is a separate directory node (file id = target folder), so \
+             a copy duplicates its content (Time Machine backups grow accordingly) and a link \
+             to its own ancestor is reported as a cycle; validated with hfsfuse on an edited \
+             volume only, not on hard links written by macOS",
         ),
         extended_attributes: Support::partial(
-            "attributes B-tree (inline and fork data, \"user.\" prefix added), Finder info and \
-             resource fork exposed as user.* xattrs; fork-data attributes validated on an \
-             edited volume only",
+            "attributes B-tree (inline and fork data, \"user.\" prefix added unless already \
+             present and unambiguous), Finder info and resource fork exposed as user.* xattrs; \
+             at most 64 MiB per value and 128 MiB per file; values sharing blocks refused as \
+             corrupt; fork-data attributes validated on an edited volume only",
         ),
         acl: Support::No,
         sparse_files: Support::NotApplicable,
@@ -808,6 +986,9 @@ pub fn hfsplus_capabilities() -> Capabilities {
             "HFS standard volumes refused; HFS+ in an HFS wrapper or an Apple Partition Map is found"
                 .into(),
             "device numbers decoded with the macOS dev_t layout (8-bit major)".into(),
+            "names stored with ':' or U+2400 next to a '/' or NUL twin (crafted or foreign \
+             volumes only) make that folder's listing fail (Unsupported)"
+                .into(),
         ],
     }
 }
@@ -883,15 +1064,20 @@ impl FilesystemReader for HfsPlusFs {
             Ok(true)
         })?;
         let mut out = Vec::with_capacity(recs.len());
+        let mut seen = HashSet::with_capacity(recs.len());
         for c in recs {
             if r.cnid == ROOT_FOLDER && self.hidden_in_root(&c) {
                 continue;
             }
-            let name = FsName::new(names::to_bytes(&c.name))
+            let bytes = names::to_bytes(&c.name);
+            if !seen.insert(bytes.clone()) {
+                return Err(ambiguous_name(r.cnid, &bytes));
+            }
+            let name = FsName::new(bytes)
                 .ok_or_else(|| corrupt(format!("invalid name in folder CNID {}", r.cnid)))?;
             let c = Arc::new(c);
             self.cache(c.clone());
-            out.push(self.entry(name, c));
+            out.push(self.entry(node, name, c)?);
         }
         Ok(out)
     }
@@ -947,26 +1133,44 @@ impl FilesystemReader for HfsPlusFs {
             }
         }
         let compressed = r.compressed();
+        let mut budget = self.xattr_budget;
         if !r.is_folder && r.rsrc.logical_size > 0 && !compressed {
-            if r.rsrc.logical_size > MAX_XATTR {
+            if r.rsrc.logical_size > MAX_XATTR || r.rsrc.logical_size > budget {
                 return Err(FsError::Unsupported(format!(
-                    "resource fork of node {node} is larger than {MAX_XATTR} bytes"
+                    "resource fork of node {node} is larger than {} bytes",
+                    MAX_XATTR.min(budget)
                 )));
             }
+            budget -= r.rsrc.logical_size;
             let m = self.fork(r.cnid, FORK_RSRC, &r.rsrc)?;
             out.push(Xattr {
                 name: "user.com.apple.ResourceFork".into(),
                 value: self.vol.read_exact(&m, 0, r.rsrc.logical_size as usize)?,
             });
         }
-        for (n, v) in self.attributes(r.cnid)? {
-            if compressed && n == "com.apple.decmpfs" {
-                continue;
+        // The decmpfs header of a compressed file is not user data (the
+        // file content itself is refused).
+        let decmpfs = utf16(DECMPFS);
+        let attrs = self.attributes(
+            r.cnid,
+            &|n| !(compressed && n == decmpfs.as_slice()),
+            &mut budget,
+        )?;
+        let raw: HashSet<&str> = attrs.iter().map(|(n, _)| n.as_str()).collect();
+        let mut seen: HashSet<String> = out.iter().map(|x| x.name.clone()).collect();
+        let mut named = Vec::with_capacity(attrs.len());
+        for (n, _) in &attrs {
+            let name = xattr_name(n, &raw);
+            if !seen.insert(name.clone()) {
+                return Err(FsError::Unsupported(format!(
+                    "node {node}: extended attribute {n:?} would be exposed as {name:?}, \
+                     which another attribute already uses"
+                )));
             }
-            out.push(Xattr {
-                name: xattr_name(&n),
-                value: v,
-            });
+            named.push(name);
+        }
+        for ((_, v), name) in attrs.into_iter().zip(named) {
+            out.push(Xattr { name, value: v });
         }
         Ok(out)
     }
@@ -977,20 +1181,35 @@ impl FilesystemReader for HfsPlusFs {
             return Err(FsError::NotADirectory(format!("node {dir}")));
         }
         let mut hit = None;
-        if let Some(units) = names::from_bytes(name.as_bytes()) {
+        let units = names::from_bytes(name.as_bytes());
+        if let Some(units) = &units {
             if units.len() <= 255 {
                 // Case-insensitive on HFS+ / HFSX 0xCF, like macOS.
-                hit = self.lookup(r.cnid, &units, false)?;
+                hit = self.lookup(r.cnid, units, false)?;
             }
-        } else {
-            // Not UTF-8 (WTF-8 surrogates): compare converted names.
+        }
+        // Not UTF-8 (WTF-8 surrogates), or a name that the `/`→`:` and
+        // NUL→U+2400 mapping makes ambiguous (an on-disk `:` or U+2400):
+        // compare the exposed names, and refuse if two of them match.
+        let b = name.as_bytes();
+        if units.is_none() || b.contains(&b':') || b.windows(3).any(|w| w == "\u{2400}".as_bytes())
+        {
+            let mut exact = Vec::new();
             self.children(r.cnid, &mut |c| {
-                if names::to_bytes(&c.name) == name.as_bytes() {
-                    hit = Some(c);
-                    return Ok(false);
+                if names::to_bytes(&c.name) == b {
+                    exact.push(c);
+                    if exact.len() > 1 {
+                        return Ok(false);
+                    }
                 }
                 Ok(true)
             })?;
+            if exact.len() > 1 {
+                return Err(ambiguous_name(r.cnid, b));
+            }
+            if let Some(e) = exact.pop() {
+                hit = Some(e);
+            }
         }
         let Some(c) = hit else {
             return Ok(None);
@@ -1002,7 +1221,7 @@ impl FilesystemReader for HfsPlusFs {
             .ok_or_else(|| corrupt("invalid name in catalog"))?;
         let c = Arc::new(c);
         self.cache(c.clone());
-        Ok(Some(self.entry(fname, c)))
+        Ok(Some(self.entry(dir, fname, c)?))
     }
 }
 

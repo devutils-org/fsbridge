@@ -6,13 +6,18 @@
 //!   "ignorable" code points and sorts U+0000 last.
 //! * HFSX with key compare type `0xBC` compares UTF-16 code units in binary.
 //!
-//! The case-folding function below is written from Unicode case data, not
-//! copied from Apple's table: it folds exactly the characters the HFS+
-//! table folds (the Unicode 2.0-era letters of the Latin, Greek, Cyrillic,
-//! Armenian and Georgian blocks, Roman numerals and full-width Latin
-//! letters), but not precomposed letters (HFS+ names are decomposed). It
-//! was checked exhaustively (all 65 536 code units) against the HFS+
-//! case-folding table as shipped by NetBSD's libhfs (see the crate tests).
+//! The case-folding table below is explicit (it does not depend on the
+//! Unicode version of the Rust toolchain). It folds the Unicode 2.0-era
+//! capitals of the Latin, Greek, Cyrillic, Armenian and Georgian blocks,
+//! Roman numerals and full-width Latin letters, but not precomposed
+//! letters (HFS+ names are decomposed). It was generated from, and checked
+//! exhaustively (all 65 536 code units) against, the HFS+ case-folding
+//! table as shipped in hfsfuse's copy of NetBSD's libhfs. That table is not
+//! redistributed here; the crate tests instead pin the BLAKE3 digest of the
+//! whole 65 536-entry mapping (`FOLD_TABLE_BLAKE3`), which is the digest of
+//! the reference table, so any change to [`fold`] fails `cargo test`, and
+//! the ignored test `fold_matches_reference_table` re-checks the digest and
+//! every entry when the reference table is supplied.
 
 use std::cmp::Ordering;
 
@@ -21,45 +26,78 @@ fn ignorable(c: u16) -> bool {
     matches!(c, 0x200C..=0x200F | 0x202A..=0x202E | 0x206A..=0x206F | 0xFEFF)
 }
 
-/// Ranges of code units that HFS+ folds to lower case (when Unicode has a
-/// simple lower-case mapping and no canonical decomposition).
-const FOLD_RANGES: &[(u16, u16)] = &[
-    (0x0041, 0x005A),
-    (0x00C6, 0x00C6),
-    (0x00D0, 0x00D0),
-    (0x00D8, 0x00D8),
-    (0x00DE, 0x00DE),
-    (0x0110, 0x0110),
-    (0x0126, 0x0126),
-    (0x0132, 0x0132),
-    (0x013F, 0x0141),
-    (0x014A, 0x014A),
-    (0x0152, 0x0152),
-    (0x0166, 0x0166),
-    (0x0181, 0x018B),
-    (0x018E, 0x0198),
-    (0x019C, 0x019F),
-    (0x01A2, 0x01A4),
-    (0x01A7, 0x01A9),
-    (0x01AC, 0x01AE),
-    (0x01B1, 0x01B8),
-    (0x01BC, 0x01BC),
-    (0x01C4, 0x01CB),
-    (0x01E4, 0x01E4),
-    (0x01F1, 0x01F2),
-    (0x0391, 0x03A9),
-    (0x03E2, 0x03EE),
-    (0x0402, 0x040B),
-    (0x040F, 0x042F),
-    (0x0460, 0x0474),
-    (0x0478, 0x0480),
-    (0x0490, 0x04BE),
-    (0x04C3, 0x04C3),
-    (0x04C7, 0x04C7),
-    (0x04CB, 0x04CB),
-    (0x0531, 0x0556),
-    (0x2160, 0x216F),
-    (0xFF21, 0xFF3A),
+/// HFS+ case folding as runs `(first, last, step, delta)`: every code unit
+/// `c` in `first..=last` with `(c - first) % step == 0` folds to
+/// `c + delta`. Sorted, non-overlapping.
+const FOLD_RUNS: &[(u16, u16, u16, u16)] = &[
+    (0x0041, 0x005A, 1, 32),
+    (0x00C6, 0x00C6, 1, 32),
+    (0x00D0, 0x00D0, 1, 32),
+    (0x00D8, 0x00D8, 1, 32),
+    (0x00DE, 0x00DE, 1, 32),
+    (0x0110, 0x0110, 1, 1),
+    (0x0126, 0x0126, 1, 1),
+    (0x0132, 0x0132, 1, 1),
+    (0x013F, 0x0141, 2, 1),
+    (0x014A, 0x014A, 1, 1),
+    (0x0152, 0x0152, 1, 1),
+    (0x0166, 0x0166, 1, 1),
+    (0x0181, 0x0181, 1, 210),
+    (0x0182, 0x0184, 2, 1),
+    (0x0186, 0x0186, 1, 206),
+    (0x0187, 0x0187, 1, 1),
+    (0x0189, 0x018A, 1, 205),
+    (0x018B, 0x018B, 1, 1),
+    (0x018E, 0x018E, 1, 79),
+    (0x018F, 0x018F, 1, 202),
+    (0x0190, 0x0190, 1, 203),
+    (0x0191, 0x0191, 1, 1),
+    (0x0193, 0x0193, 1, 205),
+    (0x0194, 0x0194, 1, 207),
+    (0x0196, 0x0196, 1, 211),
+    (0x0197, 0x0197, 1, 209),
+    (0x0198, 0x0198, 1, 1),
+    (0x019C, 0x019C, 1, 211),
+    (0x019D, 0x019D, 1, 213),
+    (0x019F, 0x019F, 1, 214),
+    (0x01A2, 0x01A4, 2, 1),
+    (0x01A7, 0x01A7, 1, 1),
+    (0x01A9, 0x01A9, 1, 218),
+    (0x01AC, 0x01AC, 1, 1),
+    (0x01AE, 0x01AE, 1, 218),
+    (0x01B1, 0x01B2, 1, 217),
+    (0x01B3, 0x01B5, 2, 1),
+    (0x01B7, 0x01B7, 1, 219),
+    (0x01B8, 0x01B8, 1, 1),
+    (0x01BC, 0x01BC, 1, 1),
+    (0x01C4, 0x01C4, 1, 2),
+    (0x01C5, 0x01C5, 1, 1),
+    (0x01C7, 0x01C7, 1, 2),
+    (0x01C8, 0x01C8, 1, 1),
+    (0x01CA, 0x01CA, 1, 2),
+    (0x01CB, 0x01CB, 1, 1),
+    (0x01E4, 0x01E4, 1, 1),
+    (0x01F1, 0x01F1, 1, 2),
+    (0x01F2, 0x01F2, 1, 1),
+    (0x0391, 0x03A1, 1, 32),
+    (0x03A3, 0x03A9, 1, 32),
+    (0x03E2, 0x03EE, 2, 1),
+    (0x0402, 0x0404, 2, 80),
+    (0x0405, 0x0406, 1, 80),
+    (0x0408, 0x040B, 1, 80),
+    (0x040F, 0x040F, 1, 80),
+    (0x0410, 0x0418, 1, 32),
+    (0x041A, 0x042F, 1, 32),
+    (0x0460, 0x0474, 2, 1),
+    (0x0478, 0x0480, 2, 1),
+    (0x0490, 0x04BE, 2, 1),
+    (0x04C3, 0x04C3, 1, 1),
+    (0x04C7, 0x04C7, 1, 1),
+    (0x04CB, 0x04CB, 1, 1),
+    (0x0531, 0x0556, 1, 48),
+    (0x10A0, 0x10C5, 1, 48),
+    (0x2160, 0x216F, 1, 16),
+    (0xFF21, 0xFF3A, 1, 32),
 ];
 
 /// HFS+ case folding of one UTF-16 code unit: 0 = ignorable, U+0000 sorts
@@ -68,20 +106,11 @@ pub fn fold(c: u16) -> u16 {
     match c {
         0 => 0xFFFF,
         _ if ignorable(c) => 0,
-        // Canonically decomposable Cyrillic letters inside folded ranges.
-        0x0403 | 0x0407 | 0x0419 => c,
-        // Georgian capitals fold to the Mkhedruli letters.
-        0x10A0..=0x10C5 => c + 0x30,
         _ => {
-            let i = FOLD_RANGES.partition_point(|r| r.1 < c);
-            match FOLD_RANGES.get(i) {
-                Some(&(lo, _)) if lo <= c => {
-                    let ch = char::from_u32(u32::from(c)).unwrap_or('\0');
-                    let mut l = ch.to_lowercase();
-                    match (l.next(), l.next()) {
-                        (Some(x), None) if (x as u32) < 0x1_0000 => x as u16,
-                        _ => c,
-                    }
+            let i = FOLD_RUNS.partition_point(|r| r.1 < c);
+            match FOLD_RUNS.get(i) {
+                Some(&(lo, _, step, delta)) if lo <= c && (c - lo).is_multiple_of(step) => {
+                    c + delta
                 }
                 _ => c,
             }
@@ -216,9 +245,42 @@ mod tests {
         assert_ne!(to_bytes(&[0xD800]), to_bytes(&[0xDC00]));
     }
 
+    /// BLAKE3 of the reference HFS+ case-folding table (65 536 entries,
+    /// each a little-endian u16), see the module documentation.
+    const FOLD_TABLE_BLAKE3: &str =
+        "f2333a122461ffcd7466e7348450920744a2b014d1208f65afb64ddde9d6caea";
+
+    fn table_digest(t: impl Iterator<Item = u16>) -> String {
+        let mut h = blake3::Hasher::new();
+        for v in t {
+            h.update(&v.to_le_bytes());
+        }
+        h.finalize().to_hex().to_string()
+    }
+
+    /// Exhaustive: [`fold`] over all 65 536 code units equals the reference
+    /// table (pinned by its digest). Runs in CI.
+    #[test]
+    fn fold_matches_reference_digest() {
+        assert_eq!(table_digest((0..=u16::MAX).map(fold)), FOLD_TABLE_BLAKE3);
+    }
+
+    /// Runs are sorted, non-overlapping and never fold to an ignorable.
+    #[test]
+    fn fold_runs_well_formed() {
+        for w in FOLD_RUNS.windows(2) {
+            assert!(w[0].1 < w[1].0, "{w:?}");
+        }
+        for &(lo, hi, step, delta) in FOLD_RUNS {
+            assert!(lo <= hi && step >= 1 && (hi - lo).is_multiple_of(step));
+            assert!(hi.checked_add(delta).is_some());
+        }
+    }
+
     /// Exhaustive check against the HFS+ case-folding table exported as one
-    /// decimal value per line (65 536 lines, e.g. produced from NetBSD's
-    /// libhfs `hfs_gcft`). Not run by default: the table is not shipped here.
+    /// decimal value per line (65 536 lines, e.g. produced from libhfs's
+    /// `hfs_gcft` in hfsfuse). Not run by default: the table is not shipped
+    /// here; its digest is pinned in [`FOLD_TABLE_BLAKE3`] instead.
     #[test]
     #[ignore = "needs HFSPLUS_FOLD_ORACLE=<file>"]
     fn fold_matches_reference_table() {
@@ -229,6 +291,7 @@ mod tests {
             .map(|l| l.trim().parse().unwrap())
             .collect();
         assert_eq!(t.len(), 65536);
+        assert_eq!(table_digest(t.iter().copied()), FOLD_TABLE_BLAKE3);
         let diffs: Vec<_> = (0..=u16::MAX)
             .filter(|&c| fold(c) != t[c as usize])
             .map(|c| format!("{c:04X}: {:04X} != {:04X}", fold(c), t[c as usize]))

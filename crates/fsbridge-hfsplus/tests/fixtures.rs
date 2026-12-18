@@ -294,9 +294,13 @@ fn crafted_structures_match_hfsfuse() {
     let md = fs.metadata(a).unwrap();
     assert_eq!(md.nlink, Some(2));
     assert_eq!(md.size, 116);
-    // Directory hard link: both names resolve to the dir_23 folder.
-    assert_eq!(path(&fs, "/.fseventsd").unwrap(), 23);
-    assert_eq!(path(&fs, "/a_directory/fsevents_link").unwrap(), 23);
+    // Directory hard link: both names resolve to the dir_23 folder (one
+    // view node per path, file id 23; see crafted_edge_cases.rs).
+    for p in ["/.fseventsd", "/a_directory/fsevents_link"] {
+        let n = path(&fs, p).unwrap();
+        assert_eq!(fs.metadata(n).unwrap().file_id, Some(23));
+        assert_eq!(fs.read_dir(n).unwrap().len(), 3);
+    }
     assert_eq!(fs.read_dir(23).unwrap().len(), 3);
     // Fork-data attribute next to the inline one.
     let x = fs.xattrs(19).unwrap();
