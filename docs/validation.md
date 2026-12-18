@@ -18,7 +18,8 @@ utilisé.**
 | `cargo test -p fsbridge-ntfs --test ntfs_features -- --ignored` | NTFS : LZNT1, creux (plages contre `ntfsinfo`), recherche insensible à la casse contre lowntfs-3g | Docker |
 | `cargo test -p fsbridge-probe --test lab_zfs -- --ignored` | ZFS : étiquettes et uberblocks de 6 pools `ztest` (ashift 9/12/13, miroir, raidz2, dRAID, spares, l2cache) contre `zdb -l -u` et l'uberblock choisi par `zdb -e -u` ; dégâts (uberblock le plus récent, étiquette 0) ; refus de `ls` ; fuzz | Docker |
 | `FSBRIDGE_REFS_IMAGES=$(scripts/fetch-refs-fixtures.sh) cargo test -p fsbridge-probe --test lab_refs -- --ignored` | ReFS : 9 volumes écrits par Windows (corpus forefst, CC BY 4.0) contre leur manifeste ; cohérence en-tête/copie/superbloc/points de contrôle ; fuzz | réseau (2,9 Go, sha256 épinglés), ~3 Go disque |
-| `cargo test -p fsbridge-fat --test case_tz` | recherche insensible à la casse FAT/exFAT et `--fat-utc-offset` contre les réponses enregistrées du noyau, de mtools et de fsck.exfat | — |
+| `cargo test -p fsbridge-fat --test case_tz` | recherche insensible à la casse FAT/exFAT (dont 1 422 variantes de casse sur 689 caractères et les noms à point ou espace final) et `--fat-utc-offset` contre les réponses enregistrées du noyau, de mtools et de fsck.exfat | — |
+| `cargo test -p fsbridge-cli --test fat_trailing_names` | `ls`, `stat`, `copy` de noms FAT/exFAT finissant par un point ou une espace (fixtures ci-dessus) | — |
 | `cargo test -p fsbridge-cli --test lab_foreign fat_exfat_case -- --ignored` | régénère et compare ces réponses (`FSBRIDGE_UPDATE_FIXTURES=1` met à jour les fixtures) | Docker (`--privileged` seulement pour attacher des images jetables en boucle) |
 | `cargo test -p fsbridge-apfs --test decmpfs -- --ignored` et `cargo test -p fsbridge-hfsplus --test decmpfs -- --ignored` | decmpfs : compresseurs indépendants (zlib Python, lzfse d'Apple), libfsapfs, libfshfs, hfsfuse | Docker |
 | `scripts/lab.sh [--quick]` | fmt, clippy `-D warnings`, tous les tests, labo étranger, fuzz court | Docker (sinon sauté, affiché) |
@@ -53,7 +54,7 @@ xattrs `user.*` (dont 900 octets), un dépôt git à dates fixes.
 | HFS+/HFSX | `xorriso -hfsplus` (libisofs), `mkfs.hfsplus`, images dfvfs | hfsfuse ; The Sleuth Kit ; `fsck.hfsplus` |
 | Btrfs | `mkfs.btrfs --rootdir` (11 variantes : sommes xxhash/sha256/blake2, nœuds 4k/64k, zlib/lzo/zstd, DUP, mixte, sous-volumes) | `btrfs restore` ; manifeste de la source ; `btrfs check --readonly` |
 | XFS | `mkfs.xfs -p` (v4, v5, blocs 512 o à 64 KiB, répertoires 8k, inodes 2k) + images éditées (journal sale, ACL) | `xfs_db rdump` ; `xfs_repair -n` ; `getfattr` ; source |
-| FAT/exFAT (casse, fuseau) | `mkfs.vfat`/`mkfs.exfat` + noms Unicode (grec, cyrillique, ß/ẞ, ı/İ, pleine chasse, alias 8.3), tables up-case modifiées | pilotes noyau vfat/exfat montés en lecture seule (`time_offset=`), mtools, fsck.exfat |
+| FAT/exFAT (casse, fuseau) | `mkfs.vfat`/`mkfs.exfat` + noms Unicode (grec, cyrillique, ß/ẞ, ı/İ, pleine chasse, alias 8.3), tables up-case modifiées ; `wide/` : 689 caractères (Latin-1, Latin étendu A, grec, cyrillique complets ; échantillons Latin B/C/D, API, arménien, géorgien, cherokee, symboles K/Å/Ω, chiffres romains, lettres cerclées, pleine chasse, ligatures, glagolitique, copte ; deseret, osage, adlam hors BMP en exFAT) ; `trail/` : noms à point(s) ou espace final écrits octet par octet dans les entrées (aucun outil ne les crée) | pilotes noyau vfat/exfat montés en lecture seule (`time_offset=`), mtools, fsck.exfat |
 | decmpfs (APFS, HFS+) | constructeur synthétique APFS, volumes HFS+ fabriqués à la main ; flux produits par zlib (Python) et lzfse d'Apple | libfsapfs, libfshfs, hfsfuse ; contenu d'origine |
 | ZFS (détection) | `ztest` (OpenZFS 2.4.5 en espace utilisateur, Alpine 3.23) sur fichiers | `zdb -l -u` (étiquettes, anneaux) ; `zdb -e -u` (uberblock retenu par l'import) |
 | ReFS (détection) | Windows 10 et 11 (corpus forefst, DOI 10.5281/zenodo.24747110) | manifeste du corpus (version, cluster) ; somme FSRS documentée par Microsoft |
@@ -100,15 +101,39 @@ bon octet avec hachages corrects.
   `xfs_db rdump`, 309 xattrs (tous espaces de noms) contre `getfattr`, 0
   écart. `xfs_db rdump` (xfsprogs 7.3) écrit en zéros les valeurs d'xattrs
   distantes : ces valeurs sont vérifiées contre la source seulement.
-- FAT/exFAT, casse : 43 recherches. FAT contre vfat noyau : 30/43 identiques ;
-  les 13 écarts forment une liste vérifiée (10 replis non ASCII confirmés par
-  mtools — vfat est monté en `iocharset=ascii` —, 2 noms ambigus refusés, le
-  point final). FAT contre mtools : 37/43 (ẞ↔ß et ı↔I selon la libc, 4 noms en
-  collision). exFAT contre exfat noyau : 42/43 (le point final), aussi avec une
-  table up-case modifiée (ж→З), qui change bien le résultat. NameHash faux :
-  3 recherches signalées corrompues (le noyau ne trouve rien). 4 tables
-  inutilisables : jamais un autre fichier que le noyau ; 17 variantes refusées
-  par image.
+- FAT/exFAT, casse : 43 recherches. FAT contre vfat noyau : 31/43 identiques ;
+  les 12 écarts forment une liste vérifiée (10 replis non ASCII confirmés par
+  mtools — vfat est monté en `iocharset=ascii` —, 2 noms ambigus refusés).
+  FAT contre mtools : 36/43 (ẞ↔ß et ı↔I selon la libc, 4 noms en collision,
+  mtools ne retire pas le point final). exFAT contre exfat noyau : 43/43,
+  aussi avec une table up-case modifiée (ж→З), qui change bien le résultat.
+  NameHash faux : 4 recherches signalées corrompues (le noyau ne trouve
+  rien). 4 tables inutilisables : jamais un autre fichier que le noyau ; 17
+  variantes refusées par image.
+- FAT/exFAT, casse étendue (`wide/`) : 1 422 recherches (nom exact, majuscule
+  et minuscule Unicode simples et complètes, allers-retours, paires
+  spéciales ß/ẞ/SS, ı/İ/i/I, ſ, K/Å/Ω, µ, ς, ϐ/ϑ/ϕ/ϖ/ϰ/ϱ/ϵ, ǅ/ǈ). Le fichier
+  atteint est identifié par sa date (unique). exFAT contre exfat noyau :
+  1 422/1 422 identiques (1 287 trouvés). FAT (table recommandée, celle que
+  `mkfs.exfat` écrit) contre exfat noyau : 1 410/1 410 (fichiers BMP) ; contre
+  vfat noyau : les 687 recherches qu'il résout, identiques. Contre mtools
+  (`towupper` de musl) : 1 330/1 410 ; 80 écarts, jamais un autre fichier :
+  78 paires que la libc replie et la table non (ß/ẞ, ı/I, ſ/s, µ/μ, variantes
+  grecques ϐ…ϵ, digrammes ǅ/ǈ/ǲ, ajouts Unicode ≥ 5.1 : latin étendu C/D,
+  géorgien mtavruli, cherokee minuscule, cyrillique étendu B, Ͱ/Ϳ/Ϗ…), et
+  Ⓐ/ⓐ que la table replie et musl non. 97 paires de casse Unicode simples ne
+  sont pas repliées par la table (liste affichée par le test), dont les
+  plans hors BMP (deseret, osage, adlam : le noyau ne les replie pas non
+  plus).
+- FAT/exFAT, point et espace final (`trail/` : `foo`, `foo.`, `dot.`,
+  `Bar.`, `sp `, `tr..`, `ts. `, `Été.`) : 26 recherches. Les pilotes vfat et
+  exfat répondent pareil : ils listent les 8 noms mais retirent les points
+  finaux de la recherche (`FOO.`, `foo..` → `foo` ; `dot.`, `Bar.`, `tr..`,
+  `Été.` sont listés et **inaccessibles**), gardent les espaces (`sp `,
+  `ts. ` accessibles, `sp` absent). Nos réponses (FAT et exFAT) : identiques
+  au noyau sauf 9, voulues — le nom exact listé l'emporte (`foo.` donne
+  `foo.`, pas `foo`) et un nom à point final reste accessible à la casse
+  près (`DOT.`, `bar.`, `TR..`, `ÉTÉ.`). `fsck.exfat` : volume propre.
 - FAT/exFAT, fuseau : 210 lignes (image, décalage, fichier) identiques au
   noyau avec `time_offset=0/120/-330` (FAT) et `0/120` (exFAT).
 - decmpfs : 20 flux de compresseurs indépendants décodés à l'identique ; APFS

@@ -80,8 +80,10 @@ fn read_dir_keeps_exact_names_and_lookup_finds_each() {
                 // Names are shown exactly as recorded, never up-cased.
                 assert!(
                     case_tz::FILES.iter().any(|f| f.1.ends_with(&s))
-                        || s == "Dir_Ünïcode"
-                        || s == "É_clash.txt",
+                        || ["Dir_Ünïcode", "É_clash.txt", "wide", "trail"].contains(&s.as_str())
+                        || case_tz::extras()
+                            .iter()
+                            .any(|e| e.disk.rsplit('/').next() == Some(s.as_str())),
                     "{img}: unexpected name {s}"
                 );
                 let hit = r.lookup_in(d, &e.name).unwrap().expect("exact lookup");
@@ -92,7 +94,7 @@ fn read_dir_keeps_exact_names_and_lookup_finds_each() {
                 }
             }
         }
-        assert!(n >= 11, "{img}: {n} entries");
+        assert!(n >= 500, "{img}: {n} entries");
     }
 }
 

@@ -1,7 +1,7 @@
 //! FAT12 / FAT16 / FAT32 with VFAT long file names.
 
 use crate::common::{
-    dos_time, format_utc_offset, le16, le32, ChainCache, FatOptions, Node, NodeTable,
+    dos_time, format_utc_offset, le16, le32, lookup_forms, ChainCache, FatOptions, Node, NodeTable,
 };
 use crate::upcase::UpcaseTable;
 use fsbridge_block::{BlockDeviceExt, CachedDevice, DeviceRef};
@@ -267,12 +267,18 @@ impl FatFs {
     }
 
     /// Case-insensitive lookup, as Windows and Linux vfat resolve names:
-    /// 1. the exact name `read_dir` returns;
+    /// 1. the exact name `read_dir` returns (so every listed name resolves,
+    ///    including on-disk names ending with dots, which Linux lists but
+    ///    cannot open);
     /// 2. otherwise long names (or, for 8.3-only entries, the displayed
     ///    name) compared after up-casing every UTF-16 code unit with the
     ///    exFAT recommended up-case table;
     /// 3. and the 8.3 alias of long-named entries (`PROGRA~1.TXT`), compared
     ///    the same way.
+    ///
+    /// Steps 2 and 3 first try the name without its trailing dots (Linux
+    /// and Win32 strip them), then the name as given: see
+    /// [`lookup_forms`].
     ///
     /// Several case-insensitive candidates (possible on volumes written by
     /// a driver that folds fewer characters) are refused, never guessed.
@@ -288,39 +294,44 @@ impl FatFs {
         let Ok(s) = std::str::from_utf8(name.as_bytes()) else {
             return Ok(None);
         };
-        let target: Vec<u16> = s.encode_utf16().collect();
+        let full: Vec<u16> = s.encode_utf16().collect();
         let t = UpcaseTable::recommended();
-        let hits: Vec<&RawEntry> = all
-            .iter()
-            .filter(|r| {
-                let shown = match &r.long {
-                    Some(l) => t.eq_ignore_case(l, &target),
-                    None => {
-                        let u: Vec<u16> = String::from_utf8_lossy(r.entry.name.as_bytes())
-                            .encode_utf16()
-                            .collect();
-                        t.eq_ignore_case(&u, &target)
-                    }
-                };
-                let alias = r.long.is_some() && {
-                    let u: Vec<u16> = r.alias.encode_utf16().collect();
-                    t.eq_ignore_case(&u, &target)
-                };
-                shown || alias
-            })
-            .collect();
-        match hits.as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(one.entry.clone())),
-            many => Err(FsError::Unsupported(format!(
-                "fat: `{s}` matches {} entries case-insensitively ({}); use the exact name",
-                many.len(),
-                many.iter()
-                    .map(|r| String::from_utf8_lossy(r.entry.name.as_bytes()).into_owned())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))),
+        for target in lookup_forms(&full) {
+            let hits: Vec<&RawEntry> = all
+                .iter()
+                .filter(|r| {
+                    let shown = match &r.long {
+                        Some(l) => t.eq_ignore_case(l, target),
+                        None => {
+                            let u: Vec<u16> = String::from_utf8_lossy(r.entry.name.as_bytes())
+                                .encode_utf16()
+                                .collect();
+                            t.eq_ignore_case(&u, target)
+                        }
+                    };
+                    let alias = r.long.is_some() && {
+                        let u: Vec<u16> = r.alias.encode_utf16().collect();
+                        t.eq_ignore_case(&u, target)
+                    };
+                    shown || alias
+                })
+                .collect();
+            match hits.as_slice() {
+                [] => continue,
+                [one] => return Ok(Some(one.entry.clone())),
+                many => {
+                    return Err(FsError::Unsupported(format!(
+                        "fat: `{s}` matches {} entries case-insensitively ({}); use the exact name",
+                        many.len(),
+                        many.iter()
+                            .map(|r| String::from_utf8_lossy(r.entry.name.as_bytes()).into_owned())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )))
+                }
+            }
         }
+        Ok(None)
     }
 
     fn scan(&self, n: &Node) -> Result<Vec<RawEntry>> {
@@ -515,6 +526,7 @@ pub fn fat_capabilities() -> Capabilities {
         notes: vec![
             "8.3-only names with OEM bytes >= 0x80 are decoded as code page 437".into(),
             "case-insensitive lookup: long names up-cased with the exFAT recommended up-case table (1:1 UTF-16 mapping, no ß/SS or Turkish i rules); 8.3 aliases also match".into(),
+            "names ending with dots or spaces are listed as recorded and resolve by their exact name; otherwise trailing dots of a looked-up name are ignored, as Linux does".into(),
         ],
     }
 }

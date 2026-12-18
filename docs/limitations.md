@@ -56,10 +56,31 @@ constatée en pratique est un bug.
   up-case recommandée par la spécification exFAT (supposée proche de Windows,
   non vérifiée sur Windows ; Linux vfat en `iocharset=ascii` ne replie que
   l'ASCII, mtools suit les règles de la libc) ; alias 8.3 reconnus ; noms
-  ambigus (plusieurs entrées égales à la casse près) refusés ; le point final
-  n'est pas retiré (Linux le retire). Les noms courts 8.3 sans nom long sont décodés en page de code 437 ; pas de
+  ambigus (plusieurs entrées égales à la casse près) refusés. La table ne
+  replie ni ß/ẞ, ı/İ, ſ, µ, K/Å/Ω (symboles), les variantes grecques ϐ…ϵ,
+  les digrammes ǅ/ǈ/ǲ, ni les ajouts Unicode postérieurs à 2008 (latin
+  étendu C/D, géorgien mtavruli, cherokee minuscule…), ni hors BMP : comme
+  le pilote exfat de Linux (1 422 recherches identiques) ; **Windows n'a pas
+  pu être consulté** : son FAT replie avec la table de casse du système, qui
+  peut différer pour ces caractères.
+  Les noms courts 8.3 sans nom long sont décodés en page de code 437 ; pas de
   propriétaire ni de mode (le bit DOS lecture seule retire les droits
   d'écriture à la destination).
+- **FAT et exFAT, point ou espace final** : à la création, Linux retire les
+  points finaux (vfat et exfat), refuse l'espace finale sur vfat et la garde
+  sur exFAT (observé dans le laboratoire) ; Win32 retire les deux (selon la
+  documentation Microsoft, non vérifié ici). D'autres outils peuvent écrire
+  de tels noms. Politique,
+  vérifiée contre les pilotes vfat/exfat : `read_dir` montre le nom tel
+  qu'enregistré ; le nom exact l'emporte toujours (`foo.` donne `foo.` même
+  si `foo` existe ; Linux donne `foo` et ne peut pas ouvrir `foo.`) ; sinon,
+  comme Linux, la recherche retire les points finaux (`FOO.` → `foo`), puis
+  essaie le nom tel quel (`DOT.` → `dot.`, que Linux ne trouve pas). Les
+  espaces finales ne sont pas retirées (comme Linux ; Win32 les retire :
+  non vérifié sur Windows). `foo` et `foo.` restent deux fichiers distincts
+  à la copie ; vers une destination Windows le point ou l'espace final est
+  remplacé (`．`, `␠`) par la traduction des noms. Un nom fait uniquement de
+  points n'a pas été testé.
 - **exFAT** : recherche insensible à la casse avec la table up-case du volume
   (somme de contrôle, correspondances obligatoires et couverture vérifiées ;
   NameHash vérifié, une incohérence est signalée corrompue). Si la table est
