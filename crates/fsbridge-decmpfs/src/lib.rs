@@ -57,6 +57,11 @@ pub const MAX_INLINE_SIZE: u64 = 16 << 20;
 pub const MAX_CHUNKS: u64 = 1 << 20;
 /// Size of the decmpfs header.
 pub const HEADER_SIZE: usize = 16;
+/// Largest decompressed chunk kept in the per-file cache. Readers keep many
+/// opened files at once, so an inline file (decoded as one chunk of up to
+/// [`MAX_INLINE_SIZE`] bytes from a few KiB of attribute) larger than this
+/// is decoded again by each `read_at` instead of staying resident.
+pub const MAX_CACHED_CHUNK: usize = CHUNK_SIZE;
 
 const MAGIC: &[u8; 4] = b"fpmc";
 /// Data offset of the resource-fork data of zlib files (fixed by the
@@ -189,6 +194,8 @@ enum Body {
 
 /// An opened decmpfs file: header, validated chunk table, and a one-chunk
 /// cache (sequential reads in small buffers decompress each chunk once).
+/// The cache holds at most [`MAX_CACHED_CHUNK`] bytes, so an opened file
+/// costs memory in proportion to its on-disk metadata, not its decoded size.
 #[derive(Debug)]
 pub struct Decmpfs {
     header: Header,
@@ -275,7 +282,9 @@ impl Decmpfs {
             }
         };
         let data = Arc::new(data);
-        *g = Some((i, data.clone()));
+        if data.len() <= MAX_CACHED_CHUNK {
+            *g = Some((i, data.clone()));
+        }
         Ok(data)
     }
 
@@ -359,7 +368,10 @@ fn chunk_table(method: Method, size: u64, fork: &dyn ResourceFork) -> Result<Vec
         )));
     }
     let flen = fork.len();
-    let mut out = Vec::with_capacity(n as usize);
+    // Allocated once the table has been read, i.e. checked against the fork
+    // length: a 16-byte header declaring a huge size over a tiny fork must
+    // not cost an allocation sized by `n`.
+    let mut out;
     let check = |off: u64, len: u64, end: u64| -> Result<(u64, u32)> {
         if len == 0 || len > MAX_COMPRESSED_CHUNK as u64 {
             return Err(bad(format!("compressed chunk of {len} bytes")));
@@ -401,6 +413,7 @@ fn chunk_table(method: Method, size: u64, fork: &dyn ResourceFork) -> Result<Vec
         if base + 4 + 8 * n > res_end {
             return Err(bad("chunk table extends past the compressed resource"));
         }
+        out = Vec::with_capacity(t.len() / 2);
         for p in t.chunks_exact(2) {
             out.push(check(base + u64::from(p[0]), u64::from(p[1]), res_end)?);
         }
@@ -415,6 +428,7 @@ fn chunk_table(method: Method, size: u64, fork: &dyn ResourceFork) -> Result<Vec
             )));
         }
         let t = read_table(fork, 0, n + 1)?;
+        out = Vec::with_capacity(t.len().saturating_sub(1));
         for w in t.windows(2) {
             let (a, b) = (u64::from(w[0]), u64::from(w[1]));
             if b < a {
@@ -552,6 +566,35 @@ mod tests {
             Decmpfs::open(&x, None),
             Err(FsError::Unsupported(_))
         ));
+    }
+
+    fn cached_bytes(f: &Decmpfs) -> usize {
+        f.cache.lock().unwrap().as_ref().map_or(0, |(_, c)| c.len())
+    }
+
+    /// An inline file decodes to one chunk of up to `MAX_INLINE_SIZE`
+    /// bytes; only chunks up to `MAX_CACHED_CHUNK` stay cached, so readers
+    /// holding hundreds of opened files cannot be made to retain GiBs.
+    #[test]
+    fn large_inline_chunk_not_cached() {
+        let size = 4 * CHUNK_SIZE + 3;
+        let data: Vec<u8> = (0..size).map(|i| (i % 253) as u8).collect();
+        let mut x = header(1, size as u64);
+        x.extend_from_slice(&data);
+        let f = Decmpfs::open(&x, None).unwrap();
+        let mut b = [0u8; 7];
+        assert_eq!(f.read_at(None, 3 * CHUNK_SIZE as u64, &mut b).unwrap(), 7);
+        assert_eq!(&b[..], &data[3 * CHUNK_SIZE..3 * CHUNK_SIZE + 7]);
+        assert_eq!(cached_bytes(&f), 0);
+        // Still correct across repeated reads (decoded again each time).
+        assert_eq!(f.read_all(None, 1 << 20).unwrap(), data);
+        assert_eq!(cached_bytes(&f), 0);
+        // A chunk of exactly MAX_CACHED_CHUNK bytes is still cached.
+        let mut x = header(1, MAX_CACHED_CHUNK as u64);
+        x.extend_from_slice(&data[..MAX_CACHED_CHUNK]);
+        let f = Decmpfs::open(&x, None).unwrap();
+        assert_eq!(f.read_at(None, 0, &mut b).unwrap(), 7);
+        assert_eq!(cached_bytes(&f), MAX_CACHED_CHUNK);
     }
 
     /// LZVN resource fork built by hand: two stored chunks.
