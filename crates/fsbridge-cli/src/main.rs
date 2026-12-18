@@ -44,6 +44,13 @@ pub struct Cli {
     /// Log format for diagnostics on stderr.
     #[arg(long, global = true, value_parser = ["text", "json"], default_value = "text")]
     log_format: String,
+    /// UTC offset of the local time FAT timestamps were recorded in
+    /// (`+02:00`, `-05:30`, `0`). FAT stores local time without a zone;
+    /// by default it is read as UTC. Also applies to exFAT timestamps that
+    /// carry no UTC offset (exFAT stamps with an offset keep their own).
+    /// Pass it again to `resume` and `verify`.
+    #[arg(long, global = true, value_name = "±HH:MM", value_parser = parse_utc_offset, allow_hyphen_values = true)]
+    fat_utc_offset: Option<i32>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -136,6 +143,36 @@ pub enum Cmd {
     Completions { shell: clap_complete::Shell },
 }
 
+/// Parse `+HH:MM`, `-HH:MM`, `+HHMM`, `+HH`, `0`, `Z` or `UTC` into minutes
+/// east of UTC (at most 24 hours, the Linux `time_offset=` bound).
+fn parse_utc_offset(s: &str) -> Result<i32, String> {
+    let bad = || format!("invalid UTC offset `{s}` (expected ±HH:MM, e.g. +02:00 or -05:30)");
+    let t = s.trim();
+    if matches!(t, "0" | "Z" | "z" | "UTC" | "utc") {
+        return Ok(0);
+    }
+    let (sign, rest) = match t.as_bytes().first() {
+        Some(b'+') => (1, &t[1..]),
+        Some(b'-') => (-1, &t[1..]),
+        _ => return Err(bad()),
+    };
+    let (h, m) = match rest.split_once(':') {
+        Some((h, m)) => (h, m),
+        None if rest.len() == 4 => rest.split_at(2),
+        None => (rest, "0"),
+    };
+    let digits = |x: &str| !x.is_empty() && x.len() <= 2 && x.bytes().all(|b| b.is_ascii_digit());
+    if !digits(h) || !digits(m) {
+        return Err(bad());
+    }
+    let (h, m): (i32, i32) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
+    let total = h * 60 + m;
+    if m > 59 || total > fsbridge_engine::MAX_FAT_UTC_OFFSET_MINUTES {
+        return Err(format!("UTC offset `{s}` out of range (at most ±24:00)"));
+    }
+    Ok(sign * total)
+}
+
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(c) => c,
@@ -153,6 +190,9 @@ fn main() -> ExitCode {
         }
     };
     let out = output::Out::new(cli.json, cli.quiet, cli.log_format == "json");
+    commands::set_open_options(fsbridge_engine::OpenOptions {
+        fat_utc_offset_minutes: cli.fat_utc_offset.unwrap_or(0),
+    });
     let code = match commands::run(&cli.cmd, &out) {
         Ok(c) => c,
         Err(e) => {
@@ -161,4 +201,28 @@ fn main() -> ExitCode {
         }
     };
     ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_utc_offset as p;
+
+    #[test]
+    fn utc_offset_syntax() {
+        assert_eq!(p("+02:00"), Ok(120));
+        assert_eq!(p("-05:30"), Ok(-330));
+        assert_eq!(p("+0545"), Ok(345));
+        assert_eq!(p("+14"), Ok(840));
+        assert_eq!(p("-0"), Ok(0));
+        assert_eq!(p("0"), Ok(0));
+        assert_eq!(p("Z"), Ok(0));
+        assert_eq!(p("UTC"), Ok(0));
+        assert_eq!(p("+24:00"), Ok(1440));
+        for bad in [
+            "", "2", "02:00", "+", "+2:60", "+24:01", "+123", "+1:2:3", "+a:00", "+02:5x", "--1",
+            "+ 2",
+        ] {
+            assert!(p(bad).is_err(), "{bad:?} accepted");
+        }
+    }
 }

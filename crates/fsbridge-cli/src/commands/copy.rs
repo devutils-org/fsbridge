@@ -1,8 +1,9 @@
+use super::open_location;
 use super::R;
 use crate::exit;
 use crate::output::{human_size, CliError, Out};
 use fsbridge_core::{FilesystemReader, FilesystemWriter, FsName, ReaderExt, VPath};
-use fsbridge_engine::{open_location, Location};
+use fsbridge_engine::Location;
 use fsbridge_native::NativeWriter;
 use fsbridge_transfer::journal::{new_id, ResumeState, TransferHeader};
 use fsbridge_transfer::{

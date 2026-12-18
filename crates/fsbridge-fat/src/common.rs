@@ -12,8 +12,9 @@ pub fn le64(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
 }
 
-/// Decode a DOS date/time pair. Returns None for zero/invalid values.
-pub fn dos_time(date: u16, time: u16, centis: u32, utc_offset_15min: i32) -> Option<Timestamp> {
+/// Decode a DOS date/time pair recorded as local time `utc_offset_minutes`
+/// ahead of UTC (UTC = local - offset). Returns None for zero/invalid values.
+pub fn dos_time(date: u16, time: u16, centis: u32, utc_offset_minutes: i32) -> Option<Timestamp> {
     if date == 0 {
         return None;
     }
@@ -31,8 +32,42 @@ pub fn dos_time(date: u16, time: u16, centis: u32, utc_offset_15min: i32) -> Opt
     }
     let days = days_from_civil_pub(year, month, day);
     let mut secs = days * 86400 + hour * 3600 + min * 60 + sec + i64::from(centis / 100);
-    secs -= i64::from(utc_offset_15min) * 15 * 60;
+    secs -= i64::from(utc_offset_minutes) * 60;
     Some(Timestamp::new(secs, (centis % 100) * 10_000_000))
+}
+
+/// Options of the FAT and exFAT readers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FatOptions {
+    /// UTC offset, in minutes east of UTC, of the local time in which the
+    /// timestamps were recorded: every FAT timestamp, and exFAT timestamps
+    /// whose `OffsetValid` bit is clear (exFAT spec 7.4.10.2: such stamps are
+    /// local time). `0` (the default) reads them as UTC. exFAT timestamps
+    /// that carry a valid UTC offset always use their own offset. Same
+    /// meaning as the Linux vfat/exfat `time_offset=` mount option.
+    pub utc_offset_minutes: i32,
+}
+
+/// Largest accepted |offset| (the Linux `time_offset=` bound is 24 h).
+pub const MAX_UTC_OFFSET_MINUTES: i32 = 24 * 60;
+
+impl FatOptions {
+    pub fn validate(&self) -> fsbridge_core::Result<()> {
+        if self.utc_offset_minutes.abs() > MAX_UTC_OFFSET_MINUTES {
+            return Err(fsbridge_core::FsError::Unsupported(format!(
+                "fat: UTC offset of {} minutes is out of range (at most 24 hours)",
+                self.utc_offset_minutes
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// `+HH:MM` / `-HH:MM` rendering of an offset in minutes.
+pub fn format_utc_offset(minutes: i32) -> String {
+    let sign = if minutes < 0 { '-' } else { '+' };
+    let m = minutes.unsigned_abs();
+    format!("{sign}{:02}:{:02}", m / 60, m % 60)
 }
 
 /// Interned node table shared by FAT and exFAT readers.

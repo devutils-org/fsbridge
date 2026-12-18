@@ -4,11 +4,26 @@ pub mod restore;
 use crate::output::{human_size, CliError, Out};
 use crate::{exit, Cmd};
 use fsbridge_core::{FileType, FilesystemReader, Metadata, NodeId, ReaderExt, VPath};
-use fsbridge_engine::{open_location, Location};
+use fsbridge_engine::{open_location_with, Location, OpenOptions};
 use serde::Serialize;
 use std::io::Write;
 
 pub type R = Result<u8, CliError>;
+
+/// Interpretation options given on the command line (`--fat-utc-offset`),
+/// set once by `main` before any command runs.
+static OPEN_OPTIONS: std::sync::OnceLock<OpenOptions> = std::sync::OnceLock::new();
+
+pub fn set_open_options(o: OpenOptions) {
+    let _ = OPEN_OPTIONS.set(o);
+}
+
+/// Open a location with the command-line [`OpenOptions`].
+pub fn open_location(
+    loc: &Location,
+) -> fsbridge_core::Result<(std::sync::Arc<dyn FilesystemReader>, VPath, String)> {
+    open_location_with(loc, &OPEN_OPTIONS.get().copied().unwrap_or_default())
+}
 
 pub fn run(cmd: &Cmd, out: &Out) -> R {
     match cmd {
