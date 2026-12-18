@@ -336,7 +336,9 @@ fn fat_exfat_case_lookup_and_utc_offset_match_oracles() {
     let mut fat = std::fs::read(out.join("fat.img")).unwrap();
     case_tz::fat_patch(&mut fat);
     std::fs::write(out.join("fat.img"), fat).unwrap();
-    let base = std::fs::read(out.join("exfat.img")).unwrap();
+    let mut base = std::fs::read(out.join("exfat.img")).unwrap();
+    case_tz::exfat_patch(&mut base);
+    std::fs::write(out.join("exfat.img"), &base).unwrap();
     for (name, data) in case_tz::exfat_variants(&base) {
         std::fs::write(out.join(name), data).unwrap();
     }

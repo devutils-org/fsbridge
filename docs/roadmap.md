@@ -18,8 +18,9 @@ Priorités proposées, de la plus utile à la plus lointaine.
    `verify` en flux, et la reprise après arrêt brutal (journal en tampon).
 
 ## Moyen terme
-5. FAT/exFAT : vérifier le repli de casse face à Windows ; retirer le point
-   final des noms comme Linux et Windows.
+5. FAT/exFAT : vérifier le repli de casse et le traitement du point et de
+   l'espace finals face à Windows (fait face aux pilotes Linux : 1 422
+   variantes de casse, 26 recherches de noms à point/espace final).
 6. Btrfs multi-périphériques (RAID1/10), XFS temps réel ; lecture des
    instantanés/sous-volumes Btrfs au choix de l'utilisateur.
 7. Montage macOS (macFUSE/FSKit) testé ; Windows (WinFsp) en lecture seule.

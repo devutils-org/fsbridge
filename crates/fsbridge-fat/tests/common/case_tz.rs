@@ -130,10 +130,6 @@ pub const FAT_VS_KERNEL: &[(&str, &str)] = &[
         "é_CLASH.txt",
         "é_clash.txt and É_clash.txt both match: refused as ambiguous",
     ),
-    (
-        "plain_Readme.TXT.",
-        "Linux vfat strips trailing dots; this reader does not",
-    ),
 ];
 
 /// FAT queries where this reader and mtools (C library towupper/towlower
@@ -163,14 +159,15 @@ pub const FAT_VS_MTOOLS: &[(&str, &str)] = &[
         "é_CLASH.txt",
         "ambiguous: refused here; mtools prints both matches",
     ),
+    (
+        "plain_Readme.TXT.",
+        "mtools keeps trailing dots; this reader (like Linux vfat) strips them",
+    ),
 ];
 
 /// exFAT queries where this reader and the kernel exfat driver answer
 /// differently on a valid volume. Checked to be exactly this set.
-pub const EXFAT_VS_KERNEL: &[(&str, &str)] = &[(
-    "plain_Readme.TXT.",
-    "Linux exfat strips trailing dots; this reader does not",
-)];
+pub const EXFAT_VS_KERNEL: &[(&str, &str)] = &[];
 
 pub fn write_inputs(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
@@ -178,6 +175,324 @@ pub fn write_inputs(dir: &Path) {
     std::fs::write(dir.join("files.txt"), files).unwrap();
     let q: String = QUERIES.iter().map(|q| format!("{q}\n")).collect();
     std::fs::write(dir.join("queries.txt"), q).unwrap();
+    let x: String = extras()
+        .iter()
+        .map(|e| format!("{}\t{}\t{}\n", e.how, e.created, e.epoch))
+        .collect();
+    std::fs::write(dir.join("extra.txt"), x).unwrap();
+    let q: String = extra_queries().iter().map(|q| format!("{q}\n")).collect();
+    std::fs::write(dir.join("xqueries.txt"), q).unwrap();
+}
+
+// ------------------------------------------- extra files (wide, trail)
+
+/// An empty file of the `wide/` (broad Unicode case folding) or `trail/`
+/// (trailing dots and spaces) directories. Oracles identify which file a
+/// lookup reached by its mtime (`epoch`, unique, even: exact on FAT).
+#[derive(Debug, Clone)]
+pub struct Extra {
+    /// `both` (fat.img via mtools and exfat.img via the kernel) or `exfat`
+    /// (non-BMP names: mtools truncates them to 16 bits).
+    pub how: &'static str,
+    /// Path as created by the tools.
+    pub created: String,
+    /// Path as found on disk after [`fat_patch`] / [`exfat_patch`].
+    pub disk: String,
+    pub epoch: i64,
+}
+
+/// `trail/` names that no tool creates (Linux strips trailing dots and
+/// refuses trailing spaces on vfat): created with a placeholder tail, then
+/// patched in the directory entries. (created, on disk).
+pub const TRAIL: &[(&str, &str)] = &[
+    ("foo", "foo"),
+    ("fooX", "foo."),
+    ("dotX", "dot."),
+    ("BarX", "Bar."),
+    ("spX", "sp "),
+    ("trXY", "tr.."),
+    ("tsXY", "ts. "),
+    ("ÉtéX", "Été."),
+];
+
+/// Trailing-dot/space lookups in `trail/`: (query, what the Linux vfat and
+/// exfat drivers answer, what this reader answers), as on-disk names. The
+/// kernel answers are checked against the oracle (both drivers agree);
+/// ours are checked for both readers. Policy (see `common::lookup_forms`):
+/// exact name first, then the query without trailing dots (as Linux and
+/// Win32), then the query as given; spaces are never stripped.
+pub const TRAIL_EXPECT: &[(&str, Option<&str>, Option<&str>)] = &[
+    ("foo", Some("foo"), Some("foo")),
+    ("FOO", Some("foo"), Some("foo")),
+    // Exact on-disk name: Linux strips the dot and reaches `foo`.
+    ("foo.", Some("foo"), Some("foo.")),
+    ("FOO.", Some("foo"), Some("foo")),
+    ("foo..", Some("foo"), Some("foo")),
+    // Listed by Linux but unreachable there: reachable here.
+    ("dot.", None, Some("dot.")),
+    ("DOT.", None, Some("dot.")),
+    ("dot", None, None),
+    ("dot..", None, None),
+    ("Bar.", None, Some("Bar.")),
+    ("bar.", None, Some("Bar.")),
+    ("bar", None, None),
+    ("sp ", Some("sp "), Some("sp ")),
+    ("SP ", Some("sp "), Some("sp ")),
+    ("sp", None, None),
+    ("tr..", None, Some("tr..")),
+    ("TR..", None, Some("tr..")),
+    ("tr.", None, None),
+    ("tr", None, None),
+    ("ts. ", Some("ts. "), Some("ts. ")),
+    ("TS. ", Some("ts. "), Some("ts. ")),
+    ("ts.", None, None),
+    ("ts", None, None),
+    ("Été.", None, Some("Été.")),
+    ("ÉTÉ.", None, Some("Été.")),
+    ("été", None, None),
+];
+
+/// Characters of the broad case-folding set: Latin-1, Latin Extended-A,
+/// Greek, Cyrillic in full; samples of Latin Extended-B/C/D, IPA,
+/// Armenian, Georgian, Cherokee, Latin/Greek Extended, letterlike
+/// symbols, Roman numerals, circled and full-width letters, ligatures,
+/// Glagolitic, Coptic; ASCII i/k/s (Turkish i, Kelvin sign, long s); and
+/// non-BMP scripts (Deseret, Osage, Adlam; exFAT only).
+pub fn wide_chars() -> Vec<char> {
+    let mut v: Vec<u32> = Vec::new();
+    v.extend((0xC0..=0xFF).filter(|&c| c != 0xD7 && c != 0xF7));
+    v.push(0xB5);
+    v.extend(0x100..=0x17F);
+    v.extend(0x370..=0x3FF);
+    v.extend(0x400..=0x4FF);
+    v.extend([
+        b'i' as u32,
+        b'I' as u32,
+        b'k' as u32,
+        b's' as u32,
+        // Latin Extended-B, IPA
+        0x180,
+        0x181,
+        0x184,
+        0x185,
+        0x18F,
+        0x19A,
+        0x1C4,
+        0x1C5,
+        0x1C6,
+        0x1C7,
+        0x1C8,
+        0x1C9,
+        0x1CA,
+        0x1F0,
+        0x1F1,
+        0x1F2,
+        0x1F3,
+        0x1F6,
+        0x23A,
+        0x23D,
+        0x23F,
+        0x240,
+        0x250,
+        0x251,
+        0x252,
+        0x253,
+        0x25C,
+        0x261,
+        0x265,
+        0x266,
+        0x26A,
+        0x282,
+        0x287,
+        0x29E,
+        // Armenian
+        0x531,
+        0x535,
+        0x556,
+        0x561,
+        0x565,
+        0x586,
+        0x587,
+        // Georgian (Asomtavruli, Nuskhuri, Mkhedruli, Mtavruli)
+        0x10A0,
+        0x10C5,
+        0x2D00,
+        0x2D25,
+        0x10D0,
+        0x10FA,
+        0x1C90,
+        0x1CBA,
+        // Cherokee
+        0x13A0,
+        0x13F5,
+        0x13F8,
+        0xAB70,
+        0xABBF,
+        // Latin Extended Additional, Greek Extended
+        0x1E00,
+        0x1E01,
+        0x1E9B,
+        0x1E9E,
+        0x1EA0,
+        0x1EA1,
+        0x1EFF,
+        0x1F00,
+        0x1F08,
+        0x1F80,
+        0x1F88,
+        0x1FB3,
+        0x1FBC,
+        0x1FE5,
+        0x1FEC,
+        // Letterlike, number forms, enclosed alphanumerics
+        0x2126,
+        0x212A,
+        0x212B,
+        0x2132,
+        0x214E,
+        0x2160,
+        0x2170,
+        0x2183,
+        0x2184,
+        0x24B6,
+        0x24D0,
+        // Glagolitic, Latin Extended-C, Coptic
+        0x2C00,
+        0x2C30,
+        0x2C2F,
+        0x2C5F,
+        0x2C60,
+        0x2C61,
+        0x2C62,
+        0x2C63,
+        0x2C64,
+        0x2C6D,
+        0x2C6E,
+        0x2C6F,
+        0x2C70,
+        0x2C80,
+        0x2C81,
+        // Cyrillic Extended-B, Latin Extended-D
+        0xA640,
+        0xA641,
+        0xA722,
+        0xA723,
+        0xA78B,
+        0xA78C,
+        0xA7B4,
+        0xA7B5,
+        // Full-width, ligatures
+        0xFF21,
+        0xFF3A,
+        0xFF41,
+        0xFF5A,
+        0xFB00,
+        0xFB01,
+        0xFB02,
+        0xFB03,
+        0xFB06,
+        // Non-BMP: Deseret, Osage, Adlam
+        0x10400,
+        0x10428,
+        0x104B0,
+        0x104D8,
+        0x1E900,
+        0x1E922,
+    ]);
+    // ж is left out: exfat-custom.img re-maps it, which would make the
+    // NameHash of a stored ж name wrong there.
+    v.into_iter()
+        .filter_map(char::from_u32)
+        .filter(|c| c.is_alphabetic() && *c != 'ж')
+        .collect()
+}
+
+fn wide_name(tag: char, v: &str) -> String {
+    format!("wide/w_{:04X}_{v}_x.txt", tag as u32)
+}
+
+/// Case variants looked up for a stored character: simple and full
+/// Unicode upper/lower case, their round trips, and pairs that only
+/// special rules relate (Turkish i, ß/ẞ, Kelvin/Ångström/Ohm signs, long s,
+/// Greek symbol variants).
+pub fn wide_variants(c: char) -> Vec<String> {
+    let up: String = c.to_uppercase().collect();
+    let lo: String = c.to_lowercase().collect();
+    let mut v = vec![up.clone(), lo.clone(), up.to_lowercase(), lo.to_uppercase()];
+    let extra: &[&str] = match c {
+        'ß' => &["ẞ", "SS", "ss"],
+        'ẞ' => &["ß"],
+        'ı' => &["I", "i"],
+        'İ' => &["i", "I", "ı"],
+        'i' => &["İ", "ı"],
+        'I' => &["ı", "İ"],
+        'k' => &["\u{212A}"],
+        's' => &["ſ"],
+        'ſ' => &["s"],
+        'å' => &["\u{212B}"],
+        'ω' => &["\u{2126}"],
+        'µ' => &["μ", "Μ"],
+        'ς' => &["σ", "Σ"],
+        'σ' => &["ς"],
+        'ϐ' => &["β", "Β"],
+        'ϑ' => &["θ", "Θ"],
+        'ϕ' => &["φ", "Φ"],
+        'ϖ' => &["π", "Π"],
+        'ϰ' => &["κ"],
+        'ϱ' => &["ρ"],
+        'ϵ' => &["ε"],
+        'ǅ' => &["Ǆ", "ǆ"],
+        'ǈ' => &["Ǉ", "ǉ"],
+        _ => &[],
+    };
+    v.extend(extra.iter().map(|s| s.to_string()));
+    let me = c.to_string();
+    let mut out: Vec<String> = Vec::new();
+    for x in v {
+        if x != me && !out.contains(&x) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+pub fn extras() -> Vec<Extra> {
+    let mut out = Vec::new();
+    let mut epoch = 1_700_000_000i64;
+    for (created, disk) in TRAIL {
+        out.push(Extra {
+            how: "both",
+            created: format!("trail/{created}"),
+            disk: format!("trail/{disk}"),
+            epoch,
+        });
+        epoch += 60;
+    }
+    for c in wide_chars() {
+        let p = wide_name(c, &c.to_string());
+        out.push(Extra {
+            how: if (c as u32) > 0xFFFF { "exfat" } else { "both" },
+            created: p.clone(),
+            disk: p,
+            epoch,
+        });
+        epoch += 60;
+    }
+    out
+}
+
+pub fn extra_queries() -> Vec<String> {
+    let mut q: Vec<String> = TRAIL_EXPECT
+        .iter()
+        .map(|t| format!("trail/{}", t.0))
+        .collect();
+    for c in wide_chars() {
+        q.push(wide_name(c, &c.to_string()));
+        for v in wide_variants(c) {
+            q.push(wide_name(c, &v));
+        }
+    }
+    q
 }
 
 // ---------------------------------------------------------------- sparse
@@ -239,6 +554,22 @@ pub fn fat_patch(d: &mut [u8]) {
         o += 32;
     }
     assert_eq!(hits, 1, "x_Clash.txt LFN entry");
+    // trail/: replace the whole (short, single-slot) long name, terminator
+    // included so that no longer name matches.
+    for (from, to) in TRAIL.iter().filter(|t| t.0 != t.1) {
+        let (want, new) = (units(&format!("{from}\0")), units(&format!("{to}\0")));
+        assert!(want.len() <= 10 && want.len() == new.len());
+        let mut hits = 0;
+        let mut o = 0;
+        while o + 32 <= d.len() {
+            if d[o + 11] == 0x0F && d[o + 1..o + 1 + want.len()] == want[..] {
+                d[o + 1..o + 1 + new.len()].copy_from_slice(&new);
+                hits += 1;
+            }
+            o += 32;
+        }
+        assert_eq!(hits, 1, "trail/{from} LFN entry");
+    }
 }
 
 // ------------------------------------------------- exFAT image patching
@@ -269,16 +600,37 @@ fn root_slots(d: &[u8]) -> Vec<usize> {
     let g = geo(d);
     let mut out = Vec::new();
     let mut c = g.root_cluster;
-    for _ in 0..1024 {
-        let base = g.heap + (c - 2) * g.cluster;
-        out.extend((0..g.cluster / 32).map(|i| base + i * 32));
-        let next = u32::from_le_bytes(d[g.fat + 4 * c..g.fat + 4 * c + 4].try_into().unwrap());
-        if next >= 0xFFFF_FFF8 {
-            return out;
-        }
-        c = next as usize;
+    chain_slots(d, &g, &mut c, &mut out);
+    out
+}
+
+/// Slots of a subdirectory given its stream extension entry.
+fn subdir_slots(d: &[u8], stream: usize) -> Vec<usize> {
+    let g = geo(d);
+    let first = u32::from_le_bytes(d[stream + 20..stream + 24].try_into().unwrap()) as usize;
+    let len = u64::from_le_bytes(d[stream + 24..stream + 32].try_into().unwrap()) as usize;
+    if d[stream + 1] & 2 != 0 {
+        // NoFatChain: contiguous clusters.
+        let base = g.heap + (first - 2) * g.cluster;
+        return (0..len / 32).map(|i| base + i * 32).collect();
     }
-    panic!("root directory chain loop");
+    let mut out = Vec::new();
+    let mut c = first;
+    chain_slots(d, &g, &mut c, &mut out);
+    out
+}
+
+fn chain_slots(d: &[u8], g: &Geo, c: &mut usize, out: &mut Vec<usize>) {
+    for _ in 0..1024 {
+        let base = g.heap + (*c - 2) * g.cluster;
+        out.extend((0..g.cluster / 32).map(|i| base + i * 32));
+        let next = u32::from_le_bytes(d[g.fat + 4 * *c..g.fat + 4 * *c + 4].try_into().unwrap());
+        if next >= 0xFFFF_FFF8 {
+            return;
+        }
+        *c = next as usize;
+    }
+    panic!("directory chain loop");
 }
 
 fn upcase_entry(d: &[u8]) -> usize {
@@ -315,7 +667,10 @@ fn refresh_table_checksum(d: &mut [u8]) {
 /// Slot offsets of the entry set (File entry first) named `name` in the
 /// root directory.
 fn file_set(d: &[u8], name: &str) -> Vec<usize> {
-    let slots = root_slots(d);
+    find_set(d, &root_slots(d), name)
+}
+
+fn find_set(d: &[u8], slots: &[usize], name: &str) -> Vec<usize> {
     let want: Vec<u16> = name.encode_utf16().collect();
     let mut i = 0;
     while i < slots.len() {
@@ -339,7 +694,7 @@ fn file_set(d: &[u8], name: &str) -> Vec<usize> {
             i += 1;
         }
     }
-    panic!("{name} not in the root directory");
+    panic!("{name} not in the directory");
 }
 
 fn refresh_set_checksum(d: &mut [u8], set: &[usize]) {
@@ -355,6 +710,54 @@ fn refresh_set_checksum(d: &mut [u8], set: &[usize]) {
         sum = sum.rotate_right(1).wrapping_add(u16::from(b));
     }
     d[set[0] + 2..set[0] + 4].copy_from_slice(&sum.to_le_bytes());
+}
+
+/// The volume's up-case table as a 65536-entry map (compressed or not).
+fn upcase_map(d: &[u8]) -> Vec<u16> {
+    let (_, t, len) = upcase_table(d);
+    let mut map: Vec<u16> = (0..=u16::MAX).collect();
+    let (mut idx, mut run) = (0usize, false);
+    for c in d[t..t + len].chunks_exact(2) {
+        let u = u16::from_le_bytes([c[0], c[1]]);
+        if run {
+            idx += usize::from(u);
+            run = false;
+        } else if u == 0xFFFF && idx != 0xFFFF {
+            run = true;
+        } else {
+            map[idx] = u;
+            idx += 1;
+        }
+    }
+    map
+}
+
+/// Rename the `trail/` entries of the kernel-written exfat.img to their
+/// on-disk names ([`TRAIL`]): name units, NameHash (7.6.4, over the
+/// up-cased name) and SetChecksum are rewritten.
+pub fn exfat_patch(d: &mut [u8]) {
+    let map = upcase_map(d);
+    let trail = file_set(d, "trail");
+    let slots = subdir_slots(d, trail[1]);
+    for (from, to) in TRAIL.iter().filter(|t| t.0 != t.1) {
+        let set = find_set(d, &slots, from);
+        let new: Vec<u16> = to.encode_utf16().collect();
+        assert_eq!(usize::from(d[set[1] + 3]), new.len());
+        assert!(new.len() <= 15 && set.len() == 3);
+        for (k, u) in new.iter().enumerate() {
+            d[set[2] + 2 + 2 * k..set[2] + 4 + 2 * k].copy_from_slice(&u.to_le_bytes());
+        }
+        let mut h: u16 = 0;
+        for u in &new {
+            for b in map[usize::from(*u)].to_le_bytes() {
+                h = (if h & 1 != 0 { 0x8000u16 } else { 0 })
+                    .wrapping_add(h >> 1)
+                    .wrapping_add(u16::from(b));
+            }
+        }
+        d[set[1] + 4..set[1] + 6].copy_from_slice(&h.to_le_bytes());
+        refresh_set_checksum(d, &set);
+    }
 }
 
 /// Edited copies of the kernel-written exfat.img.
@@ -458,6 +861,12 @@ pub struct Oracle {
     pub fsck: BTreeMap<String, String>,
     pub mtools: BTreeMap<String, Answer>,
     pub mdir: Vec<String>,
+    /// (image, extra query) -> mtime (secs) of the file the kernel reached.
+    pub xlookup: BTreeMap<(String, String), Option<i64>>,
+    /// extra query -> `mdir` lines of the entries mtools matched.
+    pub xmtools: BTreeMap<String, Vec<String>>,
+    /// image -> names the kernel lists in `trail/`.
+    pub xls: BTreeMap<String, Vec<String>>,
 }
 
 fn ts(s: &str) -> Option<Timestamp> {
@@ -505,6 +914,18 @@ impl Oracle {
                         .insert(f[2].into(), ans(f[3], f.get(4).unwrap_or(&"")));
                 }
                 "mdir" => o.mdir.push(f[1..].join("\t")),
+                "xlookup" => {
+                    let hit = (f[3] == "HIT").then(|| f[4].parse().unwrap());
+                    o.xlookup.insert((f[1].into(), f[2].into()), hit);
+                }
+                "xls" => o.xls.entry(f[1].into()).or_default().push(f[2].into()),
+                "xmtools" => {
+                    let lines = match f[2] {
+                        "HIT" => f[3].split('|').map(String::from).collect(),
+                        _ => Vec::new(),
+                    };
+                    o.xmtools.insert(f[1].into(), lines);
+                }
                 other => panic!("unknown oracle line kind {other:?}"),
             }
         }
@@ -702,8 +1123,9 @@ pub fn check(o: &Oracle, open: Open<'_>) -> String {
         if documented != EXFAT_VS_KERNEL.len() && img != "exfat-hash.img" {
             fails.push(format!("{img}: {documented} documented differences"));
         }
-        if img == "exfat-hash.img" && corrupt != 3 {
-            fails.push(format!("{img}: {corrupt} NameHash reports, expected 3"));
+        // plain_Readme.TXT in 4 case variants, and with a trailing dot.
+        if img == "exfat-hash.img" && corrupt != 4 {
+            fails.push(format!("{img}: {corrupt} NameHash reports, expected 4"));
         }
     }
     // The volume's own table is used: the custom table (ж -> З) turns a
@@ -827,7 +1249,236 @@ pub fn check(o: &Oracle, open: Open<'_>) -> String {
         fails.push(format!("only {n_mdir} mdir rows parsed"));
     }
 
+    check_extra(o, open, &mut rep, &mut fails);
+
     let s = rep.join("\n");
     assert!(fails.is_empty(), "{s}\nFAILURES:\n{}", fails.join("\n"));
     s
+}
+
+/// The on-disk path (see [`Extra::disk`]) of the extra file a reader
+/// reached, identified by its mtime; `None` for a miss.
+fn ours_extra(
+    r: &dyn FilesystemReader,
+    q: &str,
+    by_epoch: &BTreeMap<i64, String>,
+) -> Result<Option<String>, String> {
+    match r.resolve(&VPath::parse(&format!("/{q}")).unwrap(), false) {
+        Ok(n) => {
+            let t = r.metadata(n).unwrap().mtime.unwrap().secs;
+            Ok(Some(
+                by_epoch.get(&t).cloned().unwrap_or(format!("mtime {t}")),
+            ))
+        }
+        Err(FsError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Name shown by an `mdir` line: the long name after the time column, or
+/// the first column when the entry has none.
+fn mdir_name(line: &str) -> String {
+    let b = line.as_bytes();
+    for i in 0..b.len().saturating_sub(5) {
+        // `H:MM` or `HH:MM`, then two spaces and the long name.
+        if b[i].is_ascii_digit()
+            && b[i + 1] == b':'
+            && b[i + 2].is_ascii_digit()
+            && b[i + 3].is_ascii_digit()
+        {
+            if let Some(rest) = line.get(i + 4..).and_then(|r| r.strip_prefix("  ")) {
+                if !rest.is_empty() {
+                    return rest.to_string();
+                }
+            }
+        }
+    }
+    line.split_whitespace().next().unwrap_or("").to_string()
+}
+
+/// Trailing dots/spaces (`trail/`) and broad Unicode case folding
+/// (`wide/`) against the kernel vfat/exfat drivers and mtools.
+fn check_extra(o: &Oracle, open: Open<'_>, rep: &mut Vec<String>, fails: &mut Vec<String>) {
+    let ex = extras();
+    let by_epoch: BTreeMap<i64, String> = ex.iter().map(|e| (e.epoch, e.disk.clone())).collect();
+    let fat = open("fat.img", 0);
+    let exf = open("exfat.img", 0);
+    let k = |img: &str, q: &str| -> Option<Option<String>> {
+        o.xlookup
+            .get(&(img.to_string(), q.to_string()))
+            .map(|t| t.map(|t| by_epoch[&t].clone()))
+    };
+    let mut imgs = vec!["exfat.img"];
+    if o.kernel_vfat {
+        imgs.push("fat.img");
+    }
+
+    // ---- trailing dots and spaces
+    let (mut n_trail, mut diverge) = (0, 0);
+    for (q, kernel, mine) in TRAIL_EXPECT {
+        let q = format!("trail/{q}");
+        let want_k = kernel.map(|x| format!("trail/{x}"));
+        let want_o = mine.map(|x| format!("trail/{x}"));
+        for img in &imgs {
+            let Some(got) = k(img, &q) else {
+                fails.push(format!("{img} {q:?}: no kernel answer recorded"));
+                continue;
+            };
+            if got != want_k {
+                fails.push(format!(
+                    "kernel {img} {q:?}: {got:?}, documented {want_k:?}"
+                ));
+            }
+        }
+        for (name, r) in [("fat", &fat), ("exfat", &exf)] {
+            match ours_extra(r.as_ref(), &q, &by_epoch) {
+                Ok(got) if got == want_o => {}
+                other => fails.push(format!(
+                    "{name} {q:?}: ours {other:?}, documented {want_o:?}"
+                )),
+            }
+        }
+        if want_k != want_o {
+            diverge += 1;
+        }
+        n_trail += 1;
+    }
+    // Every on-disk name is listed exactly as recorded, and resolves.
+    for (name, r) in [("fat", &fat), ("exfat", &exf)] {
+        let dir = r.resolve(&VPath::parse("/trail").unwrap(), false).unwrap();
+        let mut listed: Vec<String> = r
+            .read_dir(dir)
+            .unwrap()
+            .iter()
+            .map(|e| String::from_utf8(e.name.as_bytes().to_vec()).unwrap())
+            .collect();
+        listed.sort();
+        let mut want: Vec<String> = TRAIL.iter().map(|t| t.1.to_string()).collect();
+        want.sort();
+        if listed != want {
+            fails.push(format!(
+                "{name} trail/ listing {listed:?}, expected {want:?}"
+            ));
+        }
+    }
+    // The kernel drivers list the same names (including those they cannot
+    // open).
+    for img in &imgs {
+        let mut k = o.xls.get(*img).cloned().unwrap_or_default();
+        k.sort();
+        let mut want: Vec<String> = TRAIL.iter().map(|t| t.1.to_string()).collect();
+        want.sort();
+        if k != want {
+            fails.push(format!(
+                "kernel {img} trail/ listing {k:?}, expected {want:?}"
+            ));
+        }
+    }
+    rep.push(format!(
+        "trailing dots/spaces: {n_trail} lookups, kernel vfat/exfat answers as documented; ours as documented for FAT and exFAT ({diverge} intended differences with the kernel: exact on-disk names win)"
+    ));
+
+    // ---- broad Unicode case folding
+    let wide: Vec<&Extra> = ex.iter().filter(|e| e.disk.starts_with("wide/")).collect();
+    let on_fat = |p: &str| wide.iter().any(|e| e.how == "both" && p == e.disk);
+    let (mut n, mut hits, mut fat_n, mut vfat_hits, mut m_same, mut m_n) = (0, 0, 0, 0, 0, 0);
+    let mut m_diff: Vec<String> = Vec::new();
+    let mut not_folded: Vec<String> = Vec::new();
+    for c in wide_chars() {
+        let stored = format!("wide/w_{:04X}_{c}_x.txt", c as u32);
+        let mut qs = vec![(stored.clone(), c.to_string())];
+        qs.extend(
+            wide_variants(c)
+                .into_iter()
+                .map(|v| (format!("wide/w_{:04X}_{v}_x.txt", c as u32), v)),
+        );
+        for (q, v) in qs {
+            n += 1;
+            let Some(kx) = k("exfat.img", &q) else {
+                fails.push(format!("exfat.img {q:?}: no kernel answer recorded"));
+                continue;
+            };
+            if kx.as_ref().is_some_and(|x| *x != stored) {
+                fails.push(format!("kernel exfat {q:?} reached {kx:?}"));
+            }
+            if kx.is_some() {
+                hits += 1;
+            } else if v.chars().count() == 1
+                && (c.to_uppercase().eq(v.chars().flat_map(char::to_uppercase))
+                    || c.to_lowercase().eq(v.chars().flat_map(char::to_lowercase)))
+            {
+                not_folded.push(format!("{c}/{v}"));
+            }
+            match ours_extra(exf.as_ref(), &q, &by_epoch) {
+                Ok(got) if got == kx => {}
+                other => fails.push(format!("exfat {q:?}: ours {other:?}, kernel exfat {kx:?}")),
+            }
+            if !on_fat(&stored) {
+                continue;
+            }
+            // FAT stores no up-case table: this reader folds with the
+            // recommended table, which mkfs.exfat wrote to exfat.img, so the
+            // kernel exfat driver is the oracle for FAT long names too.
+            fat_n += 1;
+            let got = ours_extra(fat.as_ref(), &q, &by_epoch);
+            if got.as_ref() != Ok(&kx) {
+                fails.push(format!("fat {q:?}: ours {got:?}, kernel exfat {kx:?}"));
+            }
+            if o.kernel_vfat {
+                match k("fat.img", &q) {
+                    Some(Some(kv)) => {
+                        vfat_hits += 1;
+                        if got.as_ref() != Ok(&Some(kv.clone())) {
+                            fails.push(format!("fat {q:?}: ours {got:?}, kernel vfat {kv}"));
+                        }
+                    }
+                    Some(None) => {}
+                    None => fails.push(format!("fat.img {q:?}: no kernel answer recorded")),
+                }
+            }
+            if let Some(lines) = o.xmtools.get(&q) {
+                m_n += 1;
+                let names: Vec<String> = lines
+                    .iter()
+                    .map(|l| format!("wide/{}", mdir_name(l)))
+                    .collect();
+                let mine = got.clone().ok().flatten();
+                if names.len() > 1 || names.iter().any(|x| *x != stored) {
+                    fails.push(format!("mtools {q:?}: matched {names:?} {lines:?}"));
+                } else if names.first() == mine.as_ref() {
+                    m_same += 1;
+                } else {
+                    m_diff.push(format!(
+                        "{v} for {c}: mtools {}, ours {}",
+                        if names.is_empty() { "miss" } else { "hit" },
+                        if mine.is_some() { "hit" } else { "miss" }
+                    ));
+                }
+            } else {
+                fails.push(format!("mtools {q:?}: no answer recorded"));
+            }
+        }
+    }
+    rep.push(format!(
+        "wide case folding: {n} lookups over {} characters; exFAT identical to kernel exfat on all ({hits} hits); FAT identical to kernel exfat on {fat_n} (same table){}; mtools {m_same}/{m_n} identical",
+        wide_chars().len(),
+        if o.kernel_vfat {
+            format!(", and to kernel vfat on its {vfat_hits} (ASCII-folded) hits")
+        } else {
+            String::new()
+        }
+    ));
+    rep.push(format!(
+        "  single-character Unicode case pairs the up-case table does not fold ({}): {}",
+        not_folded.len(),
+        not_folded.join(" ")
+    ));
+    rep.push(format!(
+        "  mtools (C library towupper) differences ({}): {}",
+        m_diff.len(),
+        m_diff.join("; ")
+    ));
+    if n < 1000 || hits < 500 {
+        fails.push(format!("wide set too small: {n} lookups, {hits} hits"));
+    }
 }

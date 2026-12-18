@@ -22,7 +22,7 @@ $ fsbridge mount disque.img@2:/ /mnt/x                       # FUSE, ro,nosuid,n
 | Système de fichiers | Lecture | Validé contre |
 |---|---|---|
 | ext2 / ext3 / ext4 | ✅ complète (sauf fscrypt, compression) | `mke2fs`, `e2fsck`, 11 variantes |
-| FAT12 / FAT16 / FAT32 | ✅ | `mkfs.vfat` + mtools |
+| FAT12 / FAT16 / FAT32 | ✅ | `mkfs.vfat` + mtools ; pilotes vfat/exfat du noyau (casse, point final) |
 | exFAT | ✅ | pilote exFAT du noyau Linux |
 | NTFS | ✅ dont LZNT1, creux, recherche insensible à la casse ; ⚠️ EFS refusé, ACL non traduites | ntfs-3g, ntfsinfo |
 | APFS | ⚠️ partielle : volumes non chiffrés ; decmpfs décodé (sauf types 5, 13/14) | images macOS (dfvfs) + libfsapfs ; oracle macOS petit |

@@ -70,6 +70,28 @@ pub fn format_utc_offset(minutes: i32) -> String {
     format!("{sign}{:02}:{:02}", m / 60, m % 60)
 }
 
+/// The forms of a looked-up name (UTF-16 code units) tried in order by the
+/// case-insensitive lookup of both readers, after the exact name failed:
+///
+/// 1. the name without its trailing dots, if it has any: the Linux vfat and
+///    exfat drivers (`vfat_striptail_len`, `exfat_striptail_len`) and Win32
+///    drop trailing dots before comparing, so `FOO.` names `foo`. Trailing
+///    spaces are kept, as Linux does (verified in the Docker lab);
+/// 2. the name as given, so that an on-disk name that itself ends with dots
+///    (written by another tool) stays reachable case-insensitively, where
+///    Linux cannot reach it at all.
+///
+/// A name made only of dots is never stripped to nothing.
+pub fn lookup_forms(target: &[u16]) -> Vec<&[u16]> {
+    let dot = u16::from(b'.');
+    let end = target.iter().rposition(|&u| u != dot).map_or(0, |i| i + 1);
+    if end != 0 && end < target.len() {
+        vec![&target[..end], target]
+    } else {
+        vec![target]
+    }
+}
+
 /// Interned node table shared by FAT and exFAT readers.
 pub struct NodeTable<T: Clone> {
     inner: Mutex<(Vec<Arc<T>>, HashMap<u64, NodeId>)>,
@@ -156,6 +178,27 @@ impl ChainCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lookup_forms_strip_trailing_dots_only() {
+        let u = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let f = |s: &str| {
+            lookup_forms(&u(s))
+                .into_iter()
+                .map(String::from_utf16_lossy)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(f("foo"), ["foo"]);
+        assert_eq!(f("foo."), ["foo", "foo."]);
+        assert_eq!(f("foo..."), ["foo", "foo..."]);
+        assert_eq!(f("a.b."), ["a.b", "a.b."]);
+        // Spaces are not stripped (Linux keeps them), nor dots before them.
+        assert_eq!(f("foo "), ["foo "]);
+        assert_eq!(f("foo. "), ["foo. "]);
+        assert_eq!(f("foo ."), ["foo ", "foo ."]);
+        assert_eq!(f("..."), ["..."]);
+        assert_eq!(f(""), [""]);
+    }
 
     #[test]
     fn utc_offset_bounds() {

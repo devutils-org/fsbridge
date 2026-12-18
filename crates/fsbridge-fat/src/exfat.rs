@@ -1,7 +1,8 @@
 //! exFAT.
 
 use crate::common::{
-    dos_time, format_utc_offset, le16, le32, le64, ChainCache, FatOptions, Node, NodeTable,
+    dos_time, format_utc_offset, le16, le32, le64, lookup_forms, ChainCache, FatOptions, Node,
+    NodeTable,
 };
 use crate::upcase::{self, name_hash, partial_compare, PartialMatch, UpcaseTable};
 use fsbridge_block::{BlockDeviceExt, CachedDevice, DeviceRef};
@@ -284,6 +285,11 @@ impl ExfatFs {
     /// `NameHash` of a matching entry must equal the hash of its up-cased
     /// name (section 7.6.4), else the entry set is reported corrupt.
     ///
+    /// The case-insensitive comparison first tries the name without its
+    /// trailing dots (Linux and Win32 strip them), then the name as given:
+    /// see [`lookup_forms`]. The exact name always wins, so on-disk names
+    /// ending with dots (listed but unreachable on Linux) resolve.
+    ///
     /// Without a usable up-case table only the mandatory mappings (ASCII
     /// letters) are known: a name that could match only through other
     /// characters is refused (`Unsupported`), never guessed.
@@ -314,14 +320,30 @@ impl ExfatFs {
             }
             return Ok(Some(r.entry.clone()));
         }
-        let Some(target) = target else {
+        let Some(full) = target else {
             return Ok(None);
         };
+        for target in lookup_forms(&full) {
+            if let Some(hit) = self.lookup_folded(&all, target, &check_hash)? {
+                return Ok(Some(hit));
+            }
+        }
+        Ok(None)
+    }
+
+    /// One case-insensitive pass of [`Self::lookup_impl`] for `target`.
+    fn lookup_folded(
+        &self,
+        all: &[RawEntry],
+        target: &[u16],
+        check_hash: &dyn Fn(&UpcaseTable, &RawEntry) -> Result<()>,
+    ) -> Result<Option<DirEntry>> {
+        let shown = |r: &RawEntry| String::from_utf8_lossy(r.entry.name.as_bytes()).into_owned();
         match &self.upcase {
             Ok(t) => {
                 let hits: Vec<&RawEntry> = all
                     .iter()
-                    .filter(|r| t.eq_ignore_case(&r.units, &target))
+                    .filter(|r| t.eq_ignore_case(&r.units, target))
                     .collect();
                 for r in &hits {
                     check_hash(t, r)?;
@@ -339,8 +361,8 @@ impl ExfatFs {
             Err(why) => {
                 let mut equal = Vec::new();
                 let mut unknown = Vec::new();
-                for r in &all {
-                    match partial_compare(&r.units, &target) {
+                for r in all {
+                    match partial_compare(&r.units, target) {
                         PartialMatch::Equal => equal.push(r),
                         PartialMatch::Unknown => unknown.push(r),
                         PartialMatch::Different => {}
@@ -349,7 +371,7 @@ impl ExfatFs {
                 if !unknown.is_empty() {
                     return Err(FsError::Unsupported(format!(
                         "exfat: up-case table unusable ({why}); cannot decide whether `{}` names {}: use the exact name",
-                        String::from_utf16_lossy(&target),
+                        String::from_utf16_lossy(target),
                         unknown.iter().map(|r| format!("`{}`", shown(r))).collect::<Vec<_>>().join(", ")
                     )));
                 }
@@ -548,6 +570,7 @@ pub fn exfat_capabilities() -> Capabilities {
         notes: vec![
             "entry-set checksums are verified".into(),
             "case-insensitive lookup with the volume's up-case table (TableChecksum, mandatory mappings and coverage validated; NameHash verified on lookup)".into(),
+            "names ending with dots or spaces are listed as recorded and resolve by their exact name; otherwise trailing dots of a looked-up name are ignored, as Linux does".into(),
         ],
     }
 }

@@ -60,6 +60,13 @@ if [ "$MODE" = --case-tz-build ]; then
     touch -m -d "$(printf "2024-07-15 13:%02d:%02d" $((10+i)) $((2*i+1)))" "/s/$how/$path"
     touch -a -d "$(printf "2024-03-%02d 22:30:00" $((10+i)))" "/s/$how/$path"
   done < files.txt
+  # Extra empty files (wide/, trail/), identified by their unique mtime.
+  if [ -f extra.txt ]; then
+    while IFS="$TAB" read -r how path epoch; do
+      mkdir -p "/s/$how/$(dirname "$path")"; : > "/s/$how/$path"
+      touch -m -d "@$epoch" "/s/$how/$path"; touch -a -d "@$epoch" "/s/$how/$path"
+    done < extra.txt
+  fi
   truncate -s 1M fat.img && mkfs.vfat -F 12 -i 0C0FFEE0 -n CASETZ fat.img >/dev/null
   for how in both fat; do
     [ -d "/s/$how" ] || continue
@@ -68,7 +75,9 @@ if [ "$MODE" = --case-tz-build ]; then
   done
   truncate -s 4M exfat.img && mkfs.exfat -L CASETZ exfat.img >/dev/null
   mnt exfat.img exfat rw,time_offset=0
-  cp -r --preserve=timestamps /s/both/. /m/ && sync && umnt
+  cp -r --preserve=timestamps /s/both/. /m/
+  [ -d /s/exfat ] && cp -r --preserve=timestamps /s/exfat/. /m/
+  sync && umnt
 else
   printf "kernel\tvfat\t%s\nkernel\texfat\t%s\n" "$KV" "$KX" > oracle.tsv
   look() { # label
@@ -78,15 +87,24 @@ else
       else printf "lookup\t%s\t%s\tMISS\t\n" "$1" "$q"; fi
     done < queries.txt >> oracle.tsv
   }
-  times() { # label offset
-    (cd /m && find . -type f | sort | while IFS= read -r f; do
+  # Extra lookups: the mtime identifies the file reached.
+  xlook() { # label
+    [ -f xqueries.txt ] || return 0
+    while IFS= read -r q; do
+      if [ -e "/m/$q" ]; then printf "xlookup\t%s\t%s\tHIT\t%s\n" "$1" "$q" "$(stat -c %Y "/m/$q")"
+      else printf "xlookup\t%s\t%s\tMISS\t\n" "$1" "$q"; fi
+    done < xqueries.txt >> oracle.tsv
+    ls -1A /m/trail | sed "s/^/xls$TAB$1$TAB/" >> oracle.tsv
+  }
+  times() { # label offset (wide/ and trail/ are covered by xlook)
+    (cd /m && find . \( -path ./wide -o -path ./trail \) -prune -o -type f -print | sort | while IFS= read -r f; do
       printf "time\t%s\t%s\t%s\t%s\n" "$1" "$2" "${f#./}" "$(stat -c "%.9Y$TAB%.9X$TAB%.9W" "$f")"
     done) >> oracle.tsv
   }
   if [ "$KV" = yes ]; then
     for off in 0 120 -330; do
       mnt fat.img vfat "ro,iocharset=ascii,utf8,time_offset=$off"
-      [ "$off" = 0 ] && look fat.img
+      [ "$off" = 0 ] && look fat.img && xlook fat.img
       times fat.img "$off"; umnt
     done
   fi
@@ -97,6 +115,7 @@ else
       for off in 0 120; do
         mnt "$img" exfat "ro,time_offset=$off"
         [ "$off" = 0 ] && look "$img"
+        [ "$off" = 0 ] && [ "$img" = exfat.img ] && xlook "$img"
         times "$img" "$off"; umnt
       done
     fi
@@ -108,6 +127,15 @@ else
     elif r=$(mtype -i fat.img "::/$q" 2>/dev/null); then printf "mtools\tfat.img\t%s\tHIT\t%s\n" "$q" "$r"
     else printf "mtools\tfat.img\t%s\tMISS\t\n" "$q"; fi
   done < queries.txt >> oracle.tsv
+  if [ -f xqueries.txt ]; then
+    # The mdir lines of the entries mtools matches, joined by "|".
+    while IFS= read -r q; do
+      if r=$(mdir -i fat.img "::/$q" 2>/dev/null); then
+        r=$(printf "%s\n" "$r" | grep -E "[0-9]{4}-[0-9]{2}-[0-9]{2} +[0-9]{1,2}:[0-9]{2}" | paste -sd "|")
+        printf "xmtools\t%s\tHIT\t%s\n" "$q" "$r"
+      else printf "xmtools\t%s\tMISS\t\n" "$q"; fi
+    done < xqueries.txt >> oracle.tsv
+  fi
   mdir -i fat.img ::/ | sed "s/^/mdir$TAB/" >> oracle.tsv
 fi
 cut -d" " -f1 /proc/modules | sort > /tmp/mods.after

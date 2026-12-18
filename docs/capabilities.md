@@ -46,8 +46,10 @@
 - **ext2/ext3/ext4** : crc32c checksums verified for superblock, inodes, extent, directory and xattr blocks
 - **fat12/16/32** : 8.3-only names with OEM bytes >= 0x80 are decoded as code page 437
 - **fat12/16/32** : case-insensitive lookup: long names up-cased with the exFAT recommended up-case table (1:1 UTF-16 mapping, no ß/SS or Turkish i rules); 8.3 aliases also match
+- **fat12/16/32** : names ending with dots or spaces are listed as recorded and resolve by their exact name; otherwise trailing dots of a looked-up name are ignored, as Linux does
 - **exfat** : entry-set checksums are verified
 - **exfat** : case-insensitive lookup with the volume's up-case table (TableChecksum, mandatory mappings and coverage validated; NameHash verified on lookup)
+- **exfat** : names ending with dots or spaces are listed as recorded and resolve by their exact name; otherwise trailing dots of a looked-up name are ignored, as Linux does
 - **ntfs** : $LogFile is never replayed; a dirty volume is reported
 - **ntfs** : valid data length is honoured (bytes past it read as zeros)
 - **ntfs** : MFT metafiles ($MFT, $Extend, ...) are hidden
