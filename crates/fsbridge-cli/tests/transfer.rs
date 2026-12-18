@@ -446,6 +446,7 @@ fn resume_after_interruption() {
         options: opts.clone(),
         created: String::new(),
         fsbridge_version: "test".into(),
+        fat_utc_offset_minutes: 0,
     };
     let j = fsbridge_transfer::Journal::create(header).unwrap();
     let plan = build_plan(

@@ -216,6 +216,19 @@ pub fn probe_device(path: &Path) -> Result<DeviceReport> {
     })
 }
 
+/// Options that change how a volume is interpreted (never what is written:
+/// readers are read-only).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpenOptions {
+    /// UTC offset (minutes east of UTC) of the local time FAT timestamps
+    /// were recorded in, also used for exFAT stamps without a recorded
+    /// offset. 0 = read them as UTC.
+    pub fat_utc_offset_minutes: i32,
+}
+
+/// Largest accepted |[`OpenOptions::fat_utc_offset_minutes`]|.
+pub const MAX_FAT_UTC_OFFSET_MINUTES: i32 = fsbridge_fat::MAX_UTC_OFFSET_MINUTES;
+
 type OpenFn = fn(DeviceRef) -> Result<Arc<dyn FilesystemReader>>;
 
 /// Backend registry: filesystem kind -> opener.
@@ -239,6 +252,15 @@ pub fn backend_for(kind: FsKind) -> Option<OpenFn> {
 
 /// Open the filesystem of an image/device, selecting a partition.
 pub fn open_volume(image: &Path, partition: Option<u32>) -> Result<Volume> {
+    open_volume_with(image, partition, &OpenOptions::default())
+}
+
+/// [`open_volume`] with explicit [`OpenOptions`].
+pub fn open_volume_with(
+    image: &Path,
+    partition: Option<u32>,
+    opts: &OpenOptions,
+) -> Result<Volume> {
     let dev = open_device(image)?;
     let table = discover(dev.as_ref()).map_err(|e| FsError::corrupt(e.to_string()))?;
     let (vol_dev, part) = match (partition, table.kind) {
@@ -314,7 +336,16 @@ pub fn open_volume(image: &Path, partition: Option<u32>) -> Result<Volume> {
             pr.kind.name()
         ))
     })?;
-    let reader = open(vol_dev.clone())?;
+    let fat_opts = fsbridge_fat::FatOptions {
+        utc_offset_minutes: opts.fat_utc_offset_minutes,
+    };
+    let reader: Arc<dyn FilesystemReader> = match pr.kind {
+        FsKind::Fat12 | FsKind::Fat16 | FsKind::Fat32 => {
+            Arc::new(fsbridge_fat::FatFs::open_with(vol_dev.clone(), fat_opts)?)
+        }
+        FsKind::Exfat => Arc::new(fsbridge_fat::ExfatFs::open_with(vol_dev.clone(), fat_opts)?),
+        _ => open(vol_dev.clone())?,
+    };
     Ok(Volume {
         reader,
         kind: pr.kind,
@@ -326,13 +357,21 @@ pub fn open_volume(image: &Path, partition: Option<u32>) -> Result<Volume> {
 
 /// Open a location as a reader plus the path within it.
 pub fn open_location(loc: &Location) -> Result<(Arc<dyn FilesystemReader>, VPath, String)> {
+    open_location_with(loc, &OpenOptions::default())
+}
+
+/// [`open_location`] with explicit [`OpenOptions`] (ignored for host paths).
+pub fn open_location_with(
+    loc: &Location,
+    opts: &OpenOptions,
+) -> Result<(Arc<dyn FilesystemReader>, VPath, String)> {
     match loc {
         Location::Image {
             image,
             partition,
             path,
         } => {
-            let v = open_volume(image, *partition)?;
+            let v = open_volume_with(image, *partition, opts)?;
             Ok((v.reader, path.clone(), v.kind.name().to_string()))
         }
         Location::Native { path } => {

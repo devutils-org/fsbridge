@@ -1,6 +1,9 @@
 //! FAT12 / FAT16 / FAT32 with VFAT long file names.
 
-use crate::common::{dos_time, le16, le32, ChainCache, Node, NodeTable};
+use crate::common::{
+    dos_time, format_utc_offset, le16, le32, ChainCache, FatOptions, Node, NodeTable,
+};
+use crate::upcase::UpcaseTable;
 use fsbridge_block::{BlockDeviceExt, CachedDevice, DeviceRef};
 use fsbridge_core::{
     caps::{NameEncoding, NameRules},
@@ -33,6 +36,16 @@ pub struct FatFs {
     nodes: NodeTable<Node>,
     chains: ChainCache,
     warnings: Vec<String>,
+    opts: FatOptions,
+}
+
+/// A directory entry with what case-insensitive lookup needs.
+struct RawEntry {
+    entry: DirEntry,
+    /// Long name as recorded (UTF-16 code units), if the entry has one.
+    long: Option<Vec<u16>>,
+    /// The 8.3 name as stored (upper case, code page 437), e.g. `PROGRA~1.TXT`.
+    alias: String,
 }
 
 const ATTR_VOLUME: u8 = 0x08;
@@ -41,6 +54,12 @@ const ATTR_LFN: u8 = 0x0F;
 
 impl FatFs {
     pub fn open(dev: DeviceRef) -> Result<Self> {
+        Self::open_with(dev, FatOptions::default())
+    }
+
+    /// Open with explicit options (UTC offset of the recorded local times).
+    pub fn open_with(dev: DeviceRef, opts: FatOptions) -> Result<Self> {
+        opts.validate()?;
         let dev: DeviceRef = Arc::new(CachedDevice::new(dev, 4096, 4096));
         let b = dev.read_vec(0, 512)?;
         let bad = |m: &str| FsError::corrupt(format!("fat: {m}"));
@@ -143,6 +162,7 @@ impl FatFs {
             nodes: NodeTable::new(root_node),
             chains: ChainCache::new(),
             warnings,
+            opts,
         })
     }
 
@@ -243,6 +263,67 @@ impl FatFs {
     }
 
     fn entries(&self, n: &Node) -> Result<Vec<DirEntry>> {
+        Ok(self.scan(n)?.into_iter().map(|r| r.entry).collect())
+    }
+
+    /// Case-insensitive lookup, as Windows and Linux vfat resolve names:
+    /// 1. the exact name `read_dir` returns;
+    /// 2. otherwise long names (or, for 8.3-only entries, the displayed
+    ///    name) compared after up-casing every UTF-16 code unit with the
+    ///    exFAT recommended up-case table;
+    /// 3. and the 8.3 alias of long-named entries (`PROGRA~1.TXT`), compared
+    ///    the same way.
+    ///
+    /// Several case-insensitive candidates (possible on volumes written by
+    /// a driver that folds fewer characters) are refused, never guessed.
+    fn lookup_impl(&self, dir: NodeId, name: &FsName) -> Result<Option<DirEntry>> {
+        let n = self.node(dir)?;
+        if !n.md.is_dir() {
+            return Err(FsError::NotADirectory(format!("node {dir}")));
+        }
+        let all = self.scan(&n)?;
+        if let Some(r) = all.iter().find(|r| &r.entry.name == name) {
+            return Ok(Some(r.entry.clone()));
+        }
+        let Ok(s) = std::str::from_utf8(name.as_bytes()) else {
+            return Ok(None);
+        };
+        let target: Vec<u16> = s.encode_utf16().collect();
+        let t = UpcaseTable::recommended();
+        let hits: Vec<&RawEntry> = all
+            .iter()
+            .filter(|r| {
+                let shown = match &r.long {
+                    Some(l) => t.eq_ignore_case(l, &target),
+                    None => {
+                        let u: Vec<u16> = String::from_utf8_lossy(r.entry.name.as_bytes())
+                            .encode_utf16()
+                            .collect();
+                        t.eq_ignore_case(&u, &target)
+                    }
+                };
+                let alias = r.long.is_some() && {
+                    let u: Vec<u16> = r.alias.encode_utf16().collect();
+                    t.eq_ignore_case(&u, &target)
+                };
+                shown || alias
+            })
+            .collect();
+        match hits.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(one.entry.clone())),
+            many => Err(FsError::Unsupported(format!(
+                "fat: `{s}` matches {} entries case-insensitively ({}); use the exact name",
+                many.len(),
+                many.iter()
+                    .map(|r| String::from_utf8_lossy(r.entry.name.as_bytes()).into_owned())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
+    fn scan(&self, n: &Node) -> Result<Vec<RawEntry>> {
         let mut out = Vec::new();
         let mut lfn: Vec<(u8, [u16; 13])> = Vec::new();
         let mut lfn_sum: Option<u8> = None;
@@ -286,16 +367,16 @@ impl FatFs {
                 let sum = short
                     .iter()
                     .fold(0u8, |s, &c| s.rotate_right(1).wrapping_add(c));
-                let name = if !lfn.is_empty() && lfn_sum == Some(sum) {
+                let (name, long) = if !lfn.is_empty() && lfn_sum == Some(sum) {
                     lfn.sort_by_key(|x| x.0);
                     let units: Vec<u16> = lfn
                         .iter()
                         .flat_map(|x| x.1)
                         .take_while(|&u| u != 0 && u != 0xFFFF)
                         .collect();
-                    String::from_utf16_lossy(&units)
+                    (String::from_utf16_lossy(&units), Some(units))
                 } else {
-                    short_name(e)
+                    (short_name(e, true), None)
                 };
                 lfn.clear();
                 let Some(fname) = FsName::new(name.into_bytes()) else {
@@ -316,9 +397,10 @@ impl FatFs {
                     },
                     if is_dir { 0 } else { u64::from(le32(e, 28)) },
                 );
-                md.mtime = dos_time(le16(e, 24), le16(e, 22), 0, 0);
-                md.btime = dos_time(le16(e, 16), le16(e, 14), u32::from(e[13]), 0);
-                md.atime = dos_time(le16(e, 18), 0, 0, 0);
+                let tz = self.opts.utc_offset_minutes;
+                md.mtime = dos_time(le16(e, 24), le16(e, 22), 0, tz);
+                md.btime = dos_time(le16(e, 16), le16(e, 14), u32::from(e[13]), tz);
+                md.atime = dos_time(le16(e, 18), 0, 0, tz);
                 md.dos_attributes = Some(u32::from(attr));
                 md.nlink = Some(1);
                 md.allocated = None;
@@ -331,14 +413,18 @@ impl FatFs {
                 };
                 let key = base + (i as u64) * 32;
                 let id = self.nodes.intern(key, node);
-                out.push(DirEntry {
-                    name: fname,
-                    node: id,
-                    file_type: Some(if is_dir {
-                        FileType::Directory
-                    } else {
-                        FileType::Regular
-                    }),
+                out.push(RawEntry {
+                    entry: DirEntry {
+                        name: fname,
+                        node: id,
+                        file_type: Some(if is_dir {
+                            FileType::Directory
+                        } else {
+                            FileType::Regular
+                        }),
+                    },
+                    long,
+                    alias: short_name(e, false),
                 });
             }
         }
@@ -352,9 +438,12 @@ impl FatFs {
     }
 }
 
-fn short_name(e: &[u8]) -> String {
-    let lower_base = e[12] & 0x08 != 0;
-    let lower_ext = e[12] & 0x10 != 0;
+/// The 8.3 name of a directory entry. With `nt_case`, the Windows NT
+/// lower-case flags (byte 12) are applied, as `read_dir` shows the name;
+/// without, the name is returned as stored (upper case).
+fn short_name(e: &[u8], nt_case: bool) -> String {
+    let lower_base = nt_case && e[12] & 0x08 != 0;
+    let lower_ext = nt_case && e[12] & 0x10 != 0;
     let mut base: Vec<u8> = e[0..8].to_vec();
     if base[0] == 0x05 {
         base[0] = 0xE5;
@@ -397,7 +486,7 @@ pub fn fat_capabilities() -> Capabilities {
         backend: "fsbridge-fat (pure Rust)".into(),
         detection: Support::Full,
         metadata: Support::partial(
-            "timestamps are local time without zone (read as UTC); DOS attributes",
+            "timestamps are local time without zone (read as UTC unless a UTC offset is given); DOS attributes",
         ),
         directory_listing: Support::Full,
         file_reading: Support::Full,
@@ -423,7 +512,10 @@ pub fn fat_capabilities() -> Capabilities {
             encoding: NameEncoding::Utf16,
             ..NameRules::windows()
         },
-        notes: vec!["8.3-only names with OEM bytes >= 0x80 are decoded as code page 437".into()],
+        notes: vec![
+            "8.3-only names with OEM bytes >= 0x80 are decoded as code page 437".into(),
+            "case-insensitive lookup: long names up-cased with the exFAT recommended up-case table (1:1 UTF-16 mapping, no ß/SS or Turkish i rules); 8.3 aliases also match".into(),
+        ],
     }
 }
 
@@ -447,15 +539,31 @@ impl FilesystemReader for FatFs {
             free_bytes: None,
             total_inodes: None,
             free_inodes: None,
-            features: vec![
-                format!("sector={}", self.bytes_per_sector),
-                format!("root_cluster={}", self.root_cluster),
-            ],
+            features: {
+                let mut f = vec![
+                    format!("sector={}", self.bytes_per_sector),
+                    format!("root_cluster={}", self.root_cluster),
+                ];
+                if self.opts.utc_offset_minutes != 0 {
+                    f.push(format!(
+                        "utc_offset={}",
+                        format_utc_offset(self.opts.utc_offset_minutes)
+                    ));
+                }
+                f
+            },
             warnings: self.warnings.clone(),
         }
     }
     fn capabilities(&self) -> Capabilities {
-        fat_capabilities()
+        let mut c = fat_capabilities();
+        if self.opts.utc_offset_minutes != 0 {
+            c.metadata = Support::partial(format!(
+                "timestamps are local time without zone, read as UTC{}; DOS attributes",
+                format_utc_offset(self.opts.utc_offset_minutes)
+            ));
+        }
+        c
     }
     fn root(&self) -> NodeId {
         0
@@ -509,5 +617,8 @@ impl FilesystemReader for FatFs {
     }
     fn read_link(&self, node: NodeId) -> Result<Vec<u8>> {
         Err(FsError::NotASymlink(format!("node {node}")))
+    }
+    fn lookup_in(&self, dir: NodeId, name: &FsName) -> Result<Option<DirEntry>> {
+        self.lookup_impl(dir, name)
     }
 }

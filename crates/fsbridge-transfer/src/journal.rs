@@ -41,6 +41,12 @@ pub struct TransferHeader {
     pub options: TransferOptions,
     pub created: String,
     pub fsbridge_version: String,
+    /// UTC offset (minutes east of UTC) the source's FAT / offset-less exFAT
+    /// timestamps were read with (`--fat-utc-offset`). `resume` and `verify`
+    /// reopen the source with it. Journals written before this field existed
+    /// were read with 0.
+    #[serde(default)]
+    pub fat_utc_offset_minutes: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -4,11 +4,68 @@ pub mod restore;
 use crate::output::{human_size, CliError, Out};
 use crate::{exit, Cmd};
 use fsbridge_core::{FileType, FilesystemReader, Metadata, NodeId, ReaderExt, VPath};
-use fsbridge_engine::{open_location, Location};
+use fsbridge_engine::{open_location_with, Location, OpenOptions};
 use serde::Serialize;
 use std::io::Write;
 
 pub type R = Result<u8, CliError>;
+
+/// `--fat-utc-offset` as given on the command line (`None` if absent),
+/// set once by `main` before any command runs.
+static FAT_UTC_OFFSET_ARG: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+
+pub fn set_fat_utc_offset_arg(minutes: Option<i32>) {
+    let _ = FAT_UTC_OFFSET_ARG.set(minutes);
+}
+
+fn fat_utc_offset_arg() -> Option<i32> {
+    FAT_UTC_OFFSET_ARG.get().copied().flatten()
+}
+
+/// [`OpenOptions`] from the command line.
+pub fn cli_open_options() -> OpenOptions {
+    OpenOptions {
+        fat_utc_offset_minutes: fat_utc_offset_arg().unwrap_or(0),
+    }
+}
+
+/// Open a location with the command-line [`OpenOptions`].
+pub fn open_location(
+    loc: &Location,
+) -> fsbridge_core::Result<(std::sync::Arc<dyn FilesystemReader>, VPath, String)> {
+    open_location_with(loc, &cli_open_options())
+}
+
+/// `+HH:MM` / `-HH:MM` rendering of an offset in minutes.
+fn fmt_offset(minutes: i32) -> String {
+    let sign = if minutes < 0 { '-' } else { '+' };
+    let m = minutes.unsigned_abs();
+    format!("{sign}{:02}:{:02}", m / 60, m % 60)
+}
+
+/// [`OpenOptions`] for reopening the source of a journaled transfer: the
+/// offset recorded when it started. A different `--fat-utc-offset` is
+/// refused (`None` + error printed) rather than silently mixing timestamps
+/// read with two offsets in one transfer.
+pub fn journaled_open_options(recorded_minutes: i32, id: &str, out: &Out) -> Option<OpenOptions> {
+    match fat_utc_offset_arg() {
+        Some(m) if m != recorded_minutes => {
+            out.error(&CliError {
+                code: "usage".into(),
+                message: format!(
+                    "transfer {id} was started with --fat-utc-offset {}; it cannot be resumed or verified with {} \
+                     (omit the flag to use the recorded offset)",
+                    fmt_offset(recorded_minutes),
+                    fmt_offset(m)
+                ),
+            });
+            None
+        }
+        _ => Some(OpenOptions {
+            fat_utc_offset_minutes: recorded_minutes,
+        }),
+    }
+}
 
 pub fn run(cmd: &Cmd, out: &Out) -> R {
     match cmd {

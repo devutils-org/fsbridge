@@ -1,0 +1,669 @@
+kernel	vfat	yes
+kernel	exfat	yes
+lookup	fat.img	Latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	fat.img	LATIN_éBÈNE.TXT	MISS	
+lookup	fat.img	latin_ébène.TXT	MISS	
+lookup	fat.img	latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	fat.img	greek_Σοφίας.txt	HIT	greek_Σοφίας.txt
+lookup	fat.img	GREEK_ΣΟΦΊΑΣ.TXT	MISS	
+lookup	fat.img	greek_σοφίαΣ.txt	MISS	
+lookup	fat.img	cyr_Жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	fat.img	CYR_ЖЁЛТЫЙ.txt	MISS	
+lookup	fat.img	cyr_жёлтый.txt	MISS	
+lookup	fat.img	german_Straße.txt	HIT	german_Straße.txt
+lookup	fat.img	GERMAN_STRASSE.txt	MISS	
+lookup	fat.img	german_STRAßE.TXT	HIT	german_Straße.txt
+lookup	fat.img	german_STRAẞE.TXT	MISS	
+lookup	fat.img	turk_dotless_ı.txt	HIT	turk_dotless_ı.txt
+lookup	fat.img	TURK_DOTLESS_I.txt	MISS	
+lookup	fat.img	TURK_DOTLESS_ı.TXT	HIT	turk_dotless_ı.txt
+lookup	fat.img	turk_İstanbul.txt	HIT	turk_İstanbul.txt
+lookup	fat.img	turk_istanbul.txt	MISS	
+lookup	fat.img	TURK_İSTANBUL.TXT	HIT	turk_İstanbul.txt
+lookup	fat.img	fullwidth_ＡＢＣ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	fat.img	FULLWIDTH_ａｂｃ.txt	MISS	
+lookup	fat.img	fullwidth_ABC.txt	MISS	
+lookup	fat.img	plain_Readme.TXT	HIT	plain_Readme.TXT
+lookup	fat.img	plain_readme.txt	HIT	plain_Readme.TXT
+lookup	fat.img	PLAIN_README.TXT	HIT	plain_Readme.TXT
+lookup	fat.img	PLAIN_~1.TXT	HIT	plain_Readme.TXT
+lookup	fat.img	plain_~1.txt	HIT	plain_Readme.TXT
+lookup	fat.img	plain_Readme.TXT.	HIT	plain_Readme.TXT
+lookup	fat.img	SHORT.TXT	HIT	SHORT.TXT
+lookup	fat.img	short.txt	HIT	SHORT.TXT
+lookup	fat.img	Short.Txt	HIT	SHORT.TXT
+lookup	fat.img	Dir_Ünïcode	HIT	<dir>
+lookup	fat.img	DIR_üNÏCODE	MISS	
+lookup	fat.img	Dir_Ünïcode/inner_Ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	fat.img	DIR_ÜNÏCODE/INNER_ΩMEGA.TXT	MISS	
+lookup	fat.img	dir_ünïcode/inner_ωmega.txt	MISS	
+lookup	fat.img	Dir_Ünïcode/INNER_OMEGA.txt	MISS	
+lookup	fat.img	é_clash.txt	HIT	é_clash.txt
+lookup	fat.img	É_clash.txt	HIT	x_Clash.txt
+lookup	fat.img	É_CLASH.TXT	HIT	x_Clash.txt
+lookup	fat.img	é_CLASH.txt	HIT	é_clash.txt
+lookup	fat.img	missing.txt	MISS	
+time	fat.img	0	Dir_Ünïcode/inner_Ωmega.txt	1721049620.000000000	1721001600.000000000	1721049620.000000000
+time	fat.img	0	Latin_Ébène.txt	1721049062.000000000	1721001600.000000000	1721049062.000000000
+time	fat.img	0	SHORT.TXT	1721049558.000000000	1721001600.000000000	1721049558.000000000
+time	fat.img	0	cyr_Жёлтый.txt	1721049186.000000000	1721001600.000000000	1721049186.000000000
+time	fat.img	0	fullwidth_ＡＢＣ.txt	1721049434.000000000	1721001600.000000000	1721049434.000000000
+time	fat.img	0	german_Straße.txt	1721049248.000000000	1721001600.000000000	1721049248.000000000
+time	fat.img	0	greek_Σοφίας.txt	1721049124.000000000	1721001600.000000000	1721049124.000000000
+time	fat.img	0	plain_Readme.TXT	1721049496.000000000	1721001600.000000000	1721049496.000000000
+time	fat.img	0	turk_dotless_ı.txt	1721049310.000000000	1721001600.000000000	1721049310.000000000
+time	fat.img	0	turk_İstanbul.txt	1721049372.000000000	1721001600.000000000	1721049372.000000000
+time	fat.img	0	É_clash.txt	1721049744.000000000	1721001600.000000000	1721049744.000000000
+time	fat.img	0	é_clash.txt	1721049682.000000000	1721001600.000000000	1721049682.000000000
+time	fat.img	120	Dir_Ünïcode/inner_Ωmega.txt	1721042420.000000000	1720994400.000000000	1721042420.000000000
+time	fat.img	120	Latin_Ébène.txt	1721041862.000000000	1720994400.000000000	1721041862.000000000
+time	fat.img	120	SHORT.TXT	1721042358.000000000	1720994400.000000000	1721042358.000000000
+time	fat.img	120	cyr_Жёлтый.txt	1721041986.000000000	1720994400.000000000	1721041986.000000000
+time	fat.img	120	fullwidth_ＡＢＣ.txt	1721042234.000000000	1720994400.000000000	1721042234.000000000
+time	fat.img	120	german_Straße.txt	1721042048.000000000	1720994400.000000000	1721042048.000000000
+time	fat.img	120	greek_Σοφίας.txt	1721041924.000000000	1720994400.000000000	1721041924.000000000
+time	fat.img	120	plain_Readme.TXT	1721042296.000000000	1720994400.000000000	1721042296.000000000
+time	fat.img	120	turk_dotless_ı.txt	1721042110.000000000	1720994400.000000000	1721042110.000000000
+time	fat.img	120	turk_İstanbul.txt	1721042172.000000000	1720994400.000000000	1721042172.000000000
+time	fat.img	120	É_clash.txt	1721042544.000000000	1720994400.000000000	1721042544.000000000
+time	fat.img	120	é_clash.txt	1721042482.000000000	1720994400.000000000	1721042482.000000000
+time	fat.img	-330	Dir_Ünïcode/inner_Ωmega.txt	1721069420.000000000	1721021400.000000000	1721069420.000000000
+time	fat.img	-330	Latin_Ébène.txt	1721068862.000000000	1721021400.000000000	1721068862.000000000
+time	fat.img	-330	SHORT.TXT	1721069358.000000000	1721021400.000000000	1721069358.000000000
+time	fat.img	-330	cyr_Жёлтый.txt	1721068986.000000000	1721021400.000000000	1721068986.000000000
+time	fat.img	-330	fullwidth_ＡＢＣ.txt	1721069234.000000000	1721021400.000000000	1721069234.000000000
+time	fat.img	-330	german_Straße.txt	1721069048.000000000	1721021400.000000000	1721069048.000000000
+time	fat.img	-330	greek_Σοφίας.txt	1721068924.000000000	1721021400.000000000	1721068924.000000000
+time	fat.img	-330	plain_Readme.TXT	1721069296.000000000	1721021400.000000000	1721069296.000000000
+time	fat.img	-330	turk_dotless_ı.txt	1721069110.000000000	1721021400.000000000	1721069110.000000000
+time	fat.img	-330	turk_İstanbul.txt	1721069172.000000000	1721021400.000000000	1721069172.000000000
+time	fat.img	-330	É_clash.txt	1721069544.000000000	1721021400.000000000	1721069544.000000000
+time	fat.img	-330	é_clash.txt	1721069482.000000000	1721021400.000000000	1721069482.000000000
+fsck	exfat-badsum.img	corrupted
+lookup	exfat-badsum.img	Latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-badsum.img	LATIN_éBÈNE.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-badsum.img	latin_ébène.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-badsum.img	latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-badsum.img	greek_Σοφίας.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-badsum.img	GREEK_ΣΟΦΊΑΣ.TXT	HIT	greek_Σοφίας.txt
+lookup	exfat-badsum.img	greek_σοφίαΣ.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-badsum.img	cyr_Жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-badsum.img	CYR_ЖЁЛТЫЙ.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-badsum.img	cyr_жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-badsum.img	german_Straße.txt	HIT	german_Straße.txt
+lookup	exfat-badsum.img	GERMAN_STRASSE.txt	MISS	
+lookup	exfat-badsum.img	german_STRAßE.TXT	HIT	german_Straße.txt
+lookup	exfat-badsum.img	german_STRAẞE.TXT	MISS	
+lookup	exfat-badsum.img	turk_dotless_ı.txt	HIT	turk_dotless_ı.txt
+lookup	exfat-badsum.img	TURK_DOTLESS_I.txt	MISS	
+lookup	exfat-badsum.img	TURK_DOTLESS_ı.TXT	HIT	turk_dotless_ı.txt
+lookup	exfat-badsum.img	turk_İstanbul.txt	HIT	turk_İstanbul.txt
+lookup	exfat-badsum.img	turk_istanbul.txt	MISS	
+lookup	exfat-badsum.img	TURK_İSTANBUL.TXT	HIT	turk_İstanbul.txt
+lookup	exfat-badsum.img	fullwidth_ＡＢＣ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-badsum.img	FULLWIDTH_ａｂｃ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-badsum.img	fullwidth_ABC.txt	MISS	
+lookup	exfat-badsum.img	plain_Readme.TXT	HIT	plain_Readme.TXT
+lookup	exfat-badsum.img	plain_readme.txt	HIT	plain_Readme.TXT
+lookup	exfat-badsum.img	PLAIN_README.TXT	HIT	plain_Readme.TXT
+lookup	exfat-badsum.img	PLAIN_~1.TXT	MISS	
+lookup	exfat-badsum.img	plain_~1.txt	MISS	
+lookup	exfat-badsum.img	plain_Readme.TXT.	HIT	plain_Readme.TXT
+lookup	exfat-badsum.img	SHORT.TXT	HIT	SHORT.TXT
+lookup	exfat-badsum.img	short.txt	HIT	SHORT.TXT
+lookup	exfat-badsum.img	Short.Txt	HIT	SHORT.TXT
+lookup	exfat-badsum.img	Dir_Ünïcode	HIT	<dir>
+lookup	exfat-badsum.img	DIR_üNÏCODE	HIT	<dir>
+lookup	exfat-badsum.img	Dir_Ünïcode/inner_Ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-badsum.img	DIR_ÜNÏCODE/INNER_ΩMEGA.TXT	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-badsum.img	dir_ünïcode/inner_ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-badsum.img	Dir_Ünïcode/INNER_OMEGA.txt	MISS	
+lookup	exfat-badsum.img	é_clash.txt	HIT	é_clash.txt
+lookup	exfat-badsum.img	É_clash.txt	HIT	é_clash.txt
+lookup	exfat-badsum.img	É_CLASH.TXT	HIT	é_clash.txt
+lookup	exfat-badsum.img	é_CLASH.txt	HIT	é_clash.txt
+lookup	exfat-badsum.img	missing.txt	MISS	
+time	exfat-badsum.img	0	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	0	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	0	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	0	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	0	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	0	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	0	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	0	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	0	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	0	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	0	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	120	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	120	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	120	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	120	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	120	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	120	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	120	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	120	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	120	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	120	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-badsum.img	120	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+fsck	exfat-custom.img	clean
+lookup	exfat-custom.img	Latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-custom.img	LATIN_éBÈNE.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-custom.img	latin_ébène.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-custom.img	latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-custom.img	greek_Σοφίας.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-custom.img	GREEK_ΣΟΦΊΑΣ.TXT	HIT	greek_Σοφίας.txt
+lookup	exfat-custom.img	greek_σοφίαΣ.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-custom.img	cyr_Жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-custom.img	CYR_ЖЁЛТЫЙ.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-custom.img	cyr_жёлтый.txt	MISS	
+lookup	exfat-custom.img	german_Straße.txt	HIT	german_Straße.txt
+lookup	exfat-custom.img	GERMAN_STRASSE.txt	MISS	
+lookup	exfat-custom.img	german_STRAßE.TXT	HIT	german_Straße.txt
+lookup	exfat-custom.img	german_STRAẞE.TXT	MISS	
+lookup	exfat-custom.img	turk_dotless_ı.txt	HIT	turk_dotless_ı.txt
+lookup	exfat-custom.img	TURK_DOTLESS_I.txt	MISS	
+lookup	exfat-custom.img	TURK_DOTLESS_ı.TXT	HIT	turk_dotless_ı.txt
+lookup	exfat-custom.img	turk_İstanbul.txt	HIT	turk_İstanbul.txt
+lookup	exfat-custom.img	turk_istanbul.txt	MISS	
+lookup	exfat-custom.img	TURK_İSTANBUL.TXT	HIT	turk_İstanbul.txt
+lookup	exfat-custom.img	fullwidth_ＡＢＣ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-custom.img	FULLWIDTH_ａｂｃ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-custom.img	fullwidth_ABC.txt	MISS	
+lookup	exfat-custom.img	plain_Readme.TXT	HIT	plain_Readme.TXT
+lookup	exfat-custom.img	plain_readme.txt	HIT	plain_Readme.TXT
+lookup	exfat-custom.img	PLAIN_README.TXT	HIT	plain_Readme.TXT
+lookup	exfat-custom.img	PLAIN_~1.TXT	MISS	
+lookup	exfat-custom.img	plain_~1.txt	MISS	
+lookup	exfat-custom.img	plain_Readme.TXT.	HIT	plain_Readme.TXT
+lookup	exfat-custom.img	SHORT.TXT	HIT	SHORT.TXT
+lookup	exfat-custom.img	short.txt	HIT	SHORT.TXT
+lookup	exfat-custom.img	Short.Txt	HIT	SHORT.TXT
+lookup	exfat-custom.img	Dir_Ünïcode	HIT	<dir>
+lookup	exfat-custom.img	DIR_üNÏCODE	HIT	<dir>
+lookup	exfat-custom.img	Dir_Ünïcode/inner_Ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-custom.img	DIR_ÜNÏCODE/INNER_ΩMEGA.TXT	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-custom.img	dir_ünïcode/inner_ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-custom.img	Dir_Ünïcode/INNER_OMEGA.txt	MISS	
+lookup	exfat-custom.img	é_clash.txt	HIT	é_clash.txt
+lookup	exfat-custom.img	É_clash.txt	HIT	é_clash.txt
+lookup	exfat-custom.img	É_CLASH.TXT	HIT	é_clash.txt
+lookup	exfat-custom.img	é_CLASH.txt	HIT	é_clash.txt
+lookup	exfat-custom.img	missing.txt	MISS	
+time	exfat-custom.img	0	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	0	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	0	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	0	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	0	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	0	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	0	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	0	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	0	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	0	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	0	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	120	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	120	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	120	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	120	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	120	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	120	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	120	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	120	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	120	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	120	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-custom.img	120	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+fsck	exfat-hash.img	corrupted
+lookup	exfat-hash.img	Latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-hash.img	LATIN_éBÈNE.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-hash.img	latin_ébène.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-hash.img	latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-hash.img	greek_Σοφίας.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-hash.img	GREEK_ΣΟΦΊΑΣ.TXT	HIT	greek_Σοφίας.txt
+lookup	exfat-hash.img	greek_σοφίαΣ.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-hash.img	cyr_Жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-hash.img	CYR_ЖЁЛТЫЙ.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-hash.img	cyr_жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-hash.img	german_Straße.txt	HIT	german_Straße.txt
+lookup	exfat-hash.img	GERMAN_STRASSE.txt	MISS	
+lookup	exfat-hash.img	german_STRAßE.TXT	HIT	german_Straße.txt
+lookup	exfat-hash.img	german_STRAẞE.TXT	MISS	
+lookup	exfat-hash.img	turk_dotless_ı.txt	HIT	turk_dotless_ı.txt
+lookup	exfat-hash.img	TURK_DOTLESS_I.txt	MISS	
+lookup	exfat-hash.img	TURK_DOTLESS_ı.TXT	HIT	turk_dotless_ı.txt
+lookup	exfat-hash.img	turk_İstanbul.txt	HIT	turk_İstanbul.txt
+lookup	exfat-hash.img	turk_istanbul.txt	MISS	
+lookup	exfat-hash.img	TURK_İSTANBUL.TXT	HIT	turk_İstanbul.txt
+lookup	exfat-hash.img	fullwidth_ＡＢＣ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-hash.img	FULLWIDTH_ａｂｃ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-hash.img	fullwidth_ABC.txt	MISS	
+lookup	exfat-hash.img	plain_Readme.TXT	MISS	
+lookup	exfat-hash.img	plain_readme.txt	MISS	
+lookup	exfat-hash.img	PLAIN_README.TXT	MISS	
+lookup	exfat-hash.img	PLAIN_~1.TXT	MISS	
+lookup	exfat-hash.img	plain_~1.txt	MISS	
+lookup	exfat-hash.img	plain_Readme.TXT.	MISS	
+lookup	exfat-hash.img	SHORT.TXT	HIT	SHORT.TXT
+lookup	exfat-hash.img	short.txt	HIT	SHORT.TXT
+lookup	exfat-hash.img	Short.Txt	HIT	SHORT.TXT
+lookup	exfat-hash.img	Dir_Ünïcode	HIT	<dir>
+lookup	exfat-hash.img	DIR_üNÏCODE	HIT	<dir>
+lookup	exfat-hash.img	Dir_Ünïcode/inner_Ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-hash.img	DIR_ÜNÏCODE/INNER_ΩMEGA.TXT	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-hash.img	dir_ünïcode/inner_ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-hash.img	Dir_Ünïcode/INNER_OMEGA.txt	MISS	
+lookup	exfat-hash.img	é_clash.txt	HIT	é_clash.txt
+lookup	exfat-hash.img	É_clash.txt	HIT	é_clash.txt
+lookup	exfat-hash.img	É_CLASH.TXT	HIT	é_clash.txt
+lookup	exfat-hash.img	é_CLASH.txt	HIT	é_clash.txt
+lookup	exfat-hash.img	missing.txt	MISS	
+time	exfat-hash.img	0	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	0	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	0	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	0	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	0	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	0	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	0	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	0	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	0	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	0	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	120	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	120	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	120	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	120	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	120	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	120	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	120	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	120	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	120	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-hash.img	120	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+fsck	exfat-localtime.img	clean
+lookup	exfat-localtime.img	Latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-localtime.img	LATIN_éBÈNE.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-localtime.img	latin_ébène.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-localtime.img	latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-localtime.img	greek_Σοφίας.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-localtime.img	GREEK_ΣΟΦΊΑΣ.TXT	HIT	greek_Σοφίας.txt
+lookup	exfat-localtime.img	greek_σοφίαΣ.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-localtime.img	cyr_Жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-localtime.img	CYR_ЖЁЛТЫЙ.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-localtime.img	cyr_жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-localtime.img	german_Straße.txt	HIT	german_Straße.txt
+lookup	exfat-localtime.img	GERMAN_STRASSE.txt	MISS	
+lookup	exfat-localtime.img	german_STRAßE.TXT	HIT	german_Straße.txt
+lookup	exfat-localtime.img	german_STRAẞE.TXT	MISS	
+lookup	exfat-localtime.img	turk_dotless_ı.txt	HIT	turk_dotless_ı.txt
+lookup	exfat-localtime.img	TURK_DOTLESS_I.txt	MISS	
+lookup	exfat-localtime.img	TURK_DOTLESS_ı.TXT	HIT	turk_dotless_ı.txt
+lookup	exfat-localtime.img	turk_İstanbul.txt	HIT	turk_İstanbul.txt
+lookup	exfat-localtime.img	turk_istanbul.txt	MISS	
+lookup	exfat-localtime.img	TURK_İSTANBUL.TXT	HIT	turk_İstanbul.txt
+lookup	exfat-localtime.img	fullwidth_ＡＢＣ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-localtime.img	FULLWIDTH_ａｂｃ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-localtime.img	fullwidth_ABC.txt	MISS	
+lookup	exfat-localtime.img	plain_Readme.TXT	HIT	plain_Readme.TXT
+lookup	exfat-localtime.img	plain_readme.txt	HIT	plain_Readme.TXT
+lookup	exfat-localtime.img	PLAIN_README.TXT	HIT	plain_Readme.TXT
+lookup	exfat-localtime.img	PLAIN_~1.TXT	MISS	
+lookup	exfat-localtime.img	plain_~1.txt	MISS	
+lookup	exfat-localtime.img	plain_Readme.TXT.	HIT	plain_Readme.TXT
+lookup	exfat-localtime.img	SHORT.TXT	HIT	SHORT.TXT
+lookup	exfat-localtime.img	short.txt	HIT	SHORT.TXT
+lookup	exfat-localtime.img	Short.Txt	HIT	SHORT.TXT
+lookup	exfat-localtime.img	Dir_Ünïcode	HIT	<dir>
+lookup	exfat-localtime.img	DIR_üNÏCODE	HIT	<dir>
+lookup	exfat-localtime.img	Dir_Ünïcode/inner_Ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-localtime.img	DIR_ÜNÏCODE/INNER_ΩMEGA.TXT	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-localtime.img	dir_ünïcode/inner_ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-localtime.img	Dir_Ünïcode/INNER_OMEGA.txt	MISS	
+lookup	exfat-localtime.img	é_clash.txt	HIT	é_clash.txt
+lookup	exfat-localtime.img	É_clash.txt	HIT	é_clash.txt
+lookup	exfat-localtime.img	É_CLASH.TXT	HIT	é_clash.txt
+lookup	exfat-localtime.img	é_CLASH.txt	HIT	é_clash.txt
+lookup	exfat-localtime.img	missing.txt	MISS	
+time	exfat-localtime.img	0	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	0	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	0	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	0	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	0	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	0	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	0	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	0	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	0	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	0	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	0	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	120	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	120	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	120	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	120	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	120	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	120	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	120	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	120	plain_Readme.TXT	1721042297.000000000	1797587766.000000000	1797587767.950000000
+time	exfat-localtime.img	120	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	120	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-localtime.img	120	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+fsck	exfat-mandatory.img	clean
+lookup	exfat-mandatory.img	Latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-mandatory.img	LATIN_éBÈNE.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-mandatory.img	latin_ébène.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-mandatory.img	latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-mandatory.img	greek_Σοφίας.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-mandatory.img	GREEK_ΣΟΦΊΑΣ.TXT	HIT	greek_Σοφίας.txt
+lookup	exfat-mandatory.img	greek_σοφίαΣ.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-mandatory.img	cyr_Жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-mandatory.img	CYR_ЖЁЛТЫЙ.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-mandatory.img	cyr_жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-mandatory.img	german_Straße.txt	HIT	german_Straße.txt
+lookup	exfat-mandatory.img	GERMAN_STRASSE.txt	MISS	
+lookup	exfat-mandatory.img	german_STRAßE.TXT	HIT	german_Straße.txt
+lookup	exfat-mandatory.img	german_STRAẞE.TXT	MISS	
+lookup	exfat-mandatory.img	turk_dotless_ı.txt	HIT	turk_dotless_ı.txt
+lookup	exfat-mandatory.img	TURK_DOTLESS_I.txt	MISS	
+lookup	exfat-mandatory.img	TURK_DOTLESS_ı.TXT	HIT	turk_dotless_ı.txt
+lookup	exfat-mandatory.img	turk_İstanbul.txt	HIT	turk_İstanbul.txt
+lookup	exfat-mandatory.img	turk_istanbul.txt	MISS	
+lookup	exfat-mandatory.img	TURK_İSTANBUL.TXT	HIT	turk_İstanbul.txt
+lookup	exfat-mandatory.img	fullwidth_ＡＢＣ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-mandatory.img	FULLWIDTH_ａｂｃ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-mandatory.img	fullwidth_ABC.txt	MISS	
+lookup	exfat-mandatory.img	plain_Readme.TXT	HIT	plain_Readme.TXT
+lookup	exfat-mandatory.img	plain_readme.txt	HIT	plain_Readme.TXT
+lookup	exfat-mandatory.img	PLAIN_README.TXT	HIT	plain_Readme.TXT
+lookup	exfat-mandatory.img	PLAIN_~1.TXT	MISS	
+lookup	exfat-mandatory.img	plain_~1.txt	MISS	
+lookup	exfat-mandatory.img	plain_Readme.TXT.	HIT	plain_Readme.TXT
+lookup	exfat-mandatory.img	SHORT.TXT	HIT	SHORT.TXT
+lookup	exfat-mandatory.img	short.txt	HIT	SHORT.TXT
+lookup	exfat-mandatory.img	Short.Txt	HIT	SHORT.TXT
+lookup	exfat-mandatory.img	Dir_Ünïcode	HIT	<dir>
+lookup	exfat-mandatory.img	DIR_üNÏCODE	HIT	<dir>
+lookup	exfat-mandatory.img	Dir_Ünïcode/inner_Ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-mandatory.img	DIR_ÜNÏCODE/INNER_ΩMEGA.TXT	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-mandatory.img	dir_ünïcode/inner_ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-mandatory.img	Dir_Ünïcode/INNER_OMEGA.txt	MISS	
+lookup	exfat-mandatory.img	é_clash.txt	HIT	é_clash.txt
+lookup	exfat-mandatory.img	É_clash.txt	HIT	é_clash.txt
+lookup	exfat-mandatory.img	É_CLASH.TXT	HIT	é_clash.txt
+lookup	exfat-mandatory.img	é_CLASH.txt	HIT	é_clash.txt
+lookup	exfat-mandatory.img	missing.txt	MISS	
+time	exfat-mandatory.img	0	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	0	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	0	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	0	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	0	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	0	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	0	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	0	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	0	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	0	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	0	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	120	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	120	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	120	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	120	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	120	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	120	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	120	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	120	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	120	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	120	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-mandatory.img	120	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+fsck	exfat-noupcase.img	corrupted
+lookup	exfat-noupcase.img	Latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-noupcase.img	LATIN_éBÈNE.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-noupcase.img	latin_ébène.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-noupcase.img	latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-noupcase.img	greek_Σοφίας.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-noupcase.img	GREEK_ΣΟΦΊΑΣ.TXT	HIT	greek_Σοφίας.txt
+lookup	exfat-noupcase.img	greek_σοφίαΣ.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-noupcase.img	cyr_Жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-noupcase.img	CYR_ЖЁЛТЫЙ.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-noupcase.img	cyr_жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-noupcase.img	german_Straße.txt	HIT	german_Straße.txt
+lookup	exfat-noupcase.img	GERMAN_STRASSE.txt	MISS	
+lookup	exfat-noupcase.img	german_STRAßE.TXT	HIT	german_Straße.txt
+lookup	exfat-noupcase.img	german_STRAẞE.TXT	MISS	
+lookup	exfat-noupcase.img	turk_dotless_ı.txt	HIT	turk_dotless_ı.txt
+lookup	exfat-noupcase.img	TURK_DOTLESS_I.txt	MISS	
+lookup	exfat-noupcase.img	TURK_DOTLESS_ı.TXT	HIT	turk_dotless_ı.txt
+lookup	exfat-noupcase.img	turk_İstanbul.txt	HIT	turk_İstanbul.txt
+lookup	exfat-noupcase.img	turk_istanbul.txt	MISS	
+lookup	exfat-noupcase.img	TURK_İSTANBUL.TXT	HIT	turk_İstanbul.txt
+lookup	exfat-noupcase.img	fullwidth_ＡＢＣ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-noupcase.img	FULLWIDTH_ａｂｃ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-noupcase.img	fullwidth_ABC.txt	MISS	
+lookup	exfat-noupcase.img	plain_Readme.TXT	HIT	plain_Readme.TXT
+lookup	exfat-noupcase.img	plain_readme.txt	HIT	plain_Readme.TXT
+lookup	exfat-noupcase.img	PLAIN_README.TXT	HIT	plain_Readme.TXT
+lookup	exfat-noupcase.img	PLAIN_~1.TXT	MISS	
+lookup	exfat-noupcase.img	plain_~1.txt	MISS	
+lookup	exfat-noupcase.img	plain_Readme.TXT.	HIT	plain_Readme.TXT
+lookup	exfat-noupcase.img	SHORT.TXT	HIT	SHORT.TXT
+lookup	exfat-noupcase.img	short.txt	HIT	SHORT.TXT
+lookup	exfat-noupcase.img	Short.Txt	HIT	SHORT.TXT
+lookup	exfat-noupcase.img	Dir_Ünïcode	HIT	<dir>
+lookup	exfat-noupcase.img	DIR_üNÏCODE	HIT	<dir>
+lookup	exfat-noupcase.img	Dir_Ünïcode/inner_Ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-noupcase.img	DIR_ÜNÏCODE/INNER_ΩMEGA.TXT	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-noupcase.img	dir_ünïcode/inner_ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-noupcase.img	Dir_Ünïcode/INNER_OMEGA.txt	MISS	
+lookup	exfat-noupcase.img	é_clash.txt	HIT	é_clash.txt
+lookup	exfat-noupcase.img	É_clash.txt	HIT	é_clash.txt
+lookup	exfat-noupcase.img	É_CLASH.TXT	HIT	é_clash.txt
+lookup	exfat-noupcase.img	é_CLASH.txt	HIT	é_clash.txt
+lookup	exfat-noupcase.img	missing.txt	MISS	
+time	exfat-noupcase.img	0	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	0	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	0	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	0	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	0	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	0	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	0	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	0	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	0	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	0	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	0	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	120	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	120	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	120	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	120	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	120	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	120	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	120	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	120	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	120	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	120	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-noupcase.img	120	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+fsck	exfat-short.img	clean
+lookup	exfat-short.img	Latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-short.img	LATIN_éBÈNE.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-short.img	latin_ébène.TXT	HIT	Latin_Ébène.txt
+lookup	exfat-short.img	latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat-short.img	greek_Σοφίας.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-short.img	GREEK_ΣΟΦΊΑΣ.TXT	HIT	greek_Σοφίας.txt
+lookup	exfat-short.img	greek_σοφίαΣ.txt	HIT	greek_Σοφίας.txt
+lookup	exfat-short.img	cyr_Жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-short.img	CYR_ЖЁЛТЫЙ.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-short.img	cyr_жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat-short.img	german_Straße.txt	HIT	german_Straße.txt
+lookup	exfat-short.img	GERMAN_STRASSE.txt	MISS	
+lookup	exfat-short.img	german_STRAßE.TXT	HIT	german_Straße.txt
+lookup	exfat-short.img	german_STRAẞE.TXT	MISS	
+lookup	exfat-short.img	turk_dotless_ı.txt	HIT	turk_dotless_ı.txt
+lookup	exfat-short.img	TURK_DOTLESS_I.txt	MISS	
+lookup	exfat-short.img	TURK_DOTLESS_ı.TXT	HIT	turk_dotless_ı.txt
+lookup	exfat-short.img	turk_İstanbul.txt	HIT	turk_İstanbul.txt
+lookup	exfat-short.img	turk_istanbul.txt	MISS	
+lookup	exfat-short.img	TURK_İSTANBUL.TXT	HIT	turk_İstanbul.txt
+lookup	exfat-short.img	fullwidth_ＡＢＣ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-short.img	FULLWIDTH_ａｂｃ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat-short.img	fullwidth_ABC.txt	MISS	
+lookup	exfat-short.img	plain_Readme.TXT	HIT	plain_Readme.TXT
+lookup	exfat-short.img	plain_readme.txt	HIT	plain_Readme.TXT
+lookup	exfat-short.img	PLAIN_README.TXT	HIT	plain_Readme.TXT
+lookup	exfat-short.img	PLAIN_~1.TXT	MISS	
+lookup	exfat-short.img	plain_~1.txt	MISS	
+lookup	exfat-short.img	plain_Readme.TXT.	HIT	plain_Readme.TXT
+lookup	exfat-short.img	SHORT.TXT	HIT	SHORT.TXT
+lookup	exfat-short.img	short.txt	HIT	SHORT.TXT
+lookup	exfat-short.img	Short.Txt	HIT	SHORT.TXT
+lookup	exfat-short.img	Dir_Ünïcode	HIT	<dir>
+lookup	exfat-short.img	DIR_üNÏCODE	HIT	<dir>
+lookup	exfat-short.img	Dir_Ünïcode/inner_Ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-short.img	DIR_ÜNÏCODE/INNER_ΩMEGA.TXT	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-short.img	dir_ünïcode/inner_ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat-short.img	Dir_Ünïcode/INNER_OMEGA.txt	MISS	
+lookup	exfat-short.img	é_clash.txt	HIT	é_clash.txt
+lookup	exfat-short.img	É_clash.txt	HIT	é_clash.txt
+lookup	exfat-short.img	É_CLASH.TXT	HIT	é_clash.txt
+lookup	exfat-short.img	é_CLASH.txt	HIT	é_clash.txt
+lookup	exfat-short.img	missing.txt	MISS	
+time	exfat-short.img	0	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	0	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	0	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	0	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	0	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	0	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	0	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	0	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	0	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	0	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	0	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	120	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	120	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	120	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	120	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	120	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	120	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	120	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	120	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	120	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	120	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat-short.img	120	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+fsck	exfat.img	clean
+lookup	exfat.img	Latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat.img	LATIN_éBÈNE.TXT	HIT	Latin_Ébène.txt
+lookup	exfat.img	latin_ébène.TXT	HIT	Latin_Ébène.txt
+lookup	exfat.img	latin_Ébène.txt	HIT	Latin_Ébène.txt
+lookup	exfat.img	greek_Σοφίας.txt	HIT	greek_Σοφίας.txt
+lookup	exfat.img	GREEK_ΣΟΦΊΑΣ.TXT	HIT	greek_Σοφίας.txt
+lookup	exfat.img	greek_σοφίαΣ.txt	HIT	greek_Σοφίας.txt
+lookup	exfat.img	cyr_Жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat.img	CYR_ЖЁЛТЫЙ.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat.img	cyr_жёлтый.txt	HIT	cyr_Жёлтый.txt
+lookup	exfat.img	german_Straße.txt	HIT	german_Straße.txt
+lookup	exfat.img	GERMAN_STRASSE.txt	MISS	
+lookup	exfat.img	german_STRAßE.TXT	HIT	german_Straße.txt
+lookup	exfat.img	german_STRAẞE.TXT	MISS	
+lookup	exfat.img	turk_dotless_ı.txt	HIT	turk_dotless_ı.txt
+lookup	exfat.img	TURK_DOTLESS_I.txt	MISS	
+lookup	exfat.img	TURK_DOTLESS_ı.TXT	HIT	turk_dotless_ı.txt
+lookup	exfat.img	turk_İstanbul.txt	HIT	turk_İstanbul.txt
+lookup	exfat.img	turk_istanbul.txt	MISS	
+lookup	exfat.img	TURK_İSTANBUL.TXT	HIT	turk_İstanbul.txt
+lookup	exfat.img	fullwidth_ＡＢＣ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat.img	FULLWIDTH_ａｂｃ.txt	HIT	fullwidth_ＡＢＣ.txt
+lookup	exfat.img	fullwidth_ABC.txt	MISS	
+lookup	exfat.img	plain_Readme.TXT	HIT	plain_Readme.TXT
+lookup	exfat.img	plain_readme.txt	HIT	plain_Readme.TXT
+lookup	exfat.img	PLAIN_README.TXT	HIT	plain_Readme.TXT
+lookup	exfat.img	PLAIN_~1.TXT	MISS	
+lookup	exfat.img	plain_~1.txt	MISS	
+lookup	exfat.img	plain_Readme.TXT.	HIT	plain_Readme.TXT
+lookup	exfat.img	SHORT.TXT	HIT	SHORT.TXT
+lookup	exfat.img	short.txt	HIT	SHORT.TXT
+lookup	exfat.img	Short.Txt	HIT	SHORT.TXT
+lookup	exfat.img	Dir_Ünïcode	HIT	<dir>
+lookup	exfat.img	DIR_üNÏCODE	HIT	<dir>
+lookup	exfat.img	Dir_Ünïcode/inner_Ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat.img	DIR_ÜNÏCODE/INNER_ΩMEGA.TXT	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat.img	dir_ünïcode/inner_ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+lookup	exfat.img	Dir_Ünïcode/INNER_OMEGA.txt	MISS	
+lookup	exfat.img	é_clash.txt	HIT	é_clash.txt
+lookup	exfat.img	É_clash.txt	HIT	é_clash.txt
+lookup	exfat.img	É_CLASH.TXT	HIT	é_clash.txt
+lookup	exfat.img	é_CLASH.txt	HIT	é_clash.txt
+lookup	exfat.img	missing.txt	MISS	
+time	exfat.img	0	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	0	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	0	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	0	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	0	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	0	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	0	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	0	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	0	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	0	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	0	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	120	Dir_Ünïcode/inner_Ωmega.txt	1721049621.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	120	Latin_Ébène.txt	1721049063.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	120	SHORT.TXT	1721049559.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	120	cyr_Жёлтый.txt	1721049187.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	120	fullwidth_ＡＢＣ.txt	1721049435.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	120	german_Straße.txt	1721049249.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	120	greek_Σοφίας.txt	1721049125.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	120	plain_Readme.TXT	1721049497.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	120	turk_dotless_ı.txt	1721049311.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	120	turk_İstanbul.txt	1721049373.000000000	1797594966.000000000	1797594967.950000000
+time	exfat.img	120	é_clash.txt	1721049683.000000000	1797594966.000000000	1797594967.950000000
+mtools	fat.img	Latin_Ébène.txt	HIT	Latin_Ébène.txt
+mtools	fat.img	LATIN_éBÈNE.TXT	HIT	Latin_Ébène.txt
+mtools	fat.img	latin_ébène.TXT	HIT	Latin_Ébène.txt
+mtools	fat.img	latin_Ébène.txt	HIT	Latin_Ébène.txt
+mtools	fat.img	greek_Σοφίας.txt	HIT	greek_Σοφίας.txt
+mtools	fat.img	GREEK_ΣΟΦΊΑΣ.TXT	HIT	greek_Σοφίας.txt
+mtools	fat.img	greek_σοφίαΣ.txt	HIT	greek_Σοφίας.txt
+mtools	fat.img	cyr_Жёлтый.txt	HIT	cyr_Жёлтый.txt
+mtools	fat.img	CYR_ЖЁЛТЫЙ.txt	HIT	cyr_Жёлтый.txt
+mtools	fat.img	cyr_жёлтый.txt	HIT	cyr_Жёлтый.txt
+mtools	fat.img	german_Straße.txt	HIT	german_Straße.txt
+mtools	fat.img	GERMAN_STRASSE.txt	MISS	
+mtools	fat.img	german_STRAßE.TXT	HIT	german_Straße.txt
+mtools	fat.img	german_STRAẞE.TXT	HIT	german_Straße.txt
+mtools	fat.img	turk_dotless_ı.txt	HIT	turk_dotless_ı.txt
+mtools	fat.img	TURK_DOTLESS_I.txt	HIT	turk_dotless_ı.txt
+mtools	fat.img	TURK_DOTLESS_ı.TXT	HIT	turk_dotless_ı.txt
+mtools	fat.img	turk_İstanbul.txt	HIT	turk_İstanbul.txt
+mtools	fat.img	turk_istanbul.txt	MISS	
+mtools	fat.img	TURK_İSTANBUL.TXT	HIT	turk_İstanbul.txt
+mtools	fat.img	fullwidth_ＡＢＣ.txt	HIT	fullwidth_ＡＢＣ.txt
+mtools	fat.img	FULLWIDTH_ａｂｃ.txt	HIT	fullwidth_ＡＢＣ.txt
+mtools	fat.img	fullwidth_ABC.txt	MISS	
+mtools	fat.img	plain_Readme.TXT	HIT	plain_Readme.TXT
+mtools	fat.img	plain_readme.txt	HIT	plain_Readme.TXT
+mtools	fat.img	PLAIN_README.TXT	HIT	plain_Readme.TXT
+mtools	fat.img	PLAIN_~1.TXT	HIT	plain_Readme.TXT
+mtools	fat.img	plain_~1.txt	HIT	plain_Readme.TXT
+mtools	fat.img	plain_Readme.TXT.	MISS	
+mtools	fat.img	SHORT.TXT	HIT	SHORT.TXT
+mtools	fat.img	short.txt	HIT	SHORT.TXT
+mtools	fat.img	Short.Txt	HIT	SHORT.TXT
+mtools	fat.img	Dir_Ünïcode	HIT	<dir>
+mtools	fat.img	DIR_üNÏCODE	HIT	<dir>
+mtools	fat.img	Dir_Ünïcode/inner_Ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+mtools	fat.img	DIR_ÜNÏCODE/INNER_ΩMEGA.TXT	HIT	Dir_Ünïcode/inner_Ωmega.txt
+mtools	fat.img	dir_ünïcode/inner_ωmega.txt	HIT	Dir_Ünïcode/inner_Ωmega.txt
+mtools	fat.img	Dir_Ünïcode/INNER_OMEGA.txt	MISS	
+mtools	fat.img	é_clash.txt	HIT	é_clash.txtx_Clash.txt
+mtools	fat.img	É_clash.txt	HIT	é_clash.txtx_Clash.txt
+mtools	fat.img	É_CLASH.TXT	HIT	é_clash.txtx_Clash.txt
+mtools	fat.img	é_CLASH.txt	HIT	é_clash.txtx_Clash.txt
+mtools	fat.img	missing.txt	MISS	
+mdir	 Volume in drive : is CASETZ     
+mdir	 Volume Serial Number is 0C0F-FEE0
+mdir	Directory for ::/
+mdir	
+mdir	DIR_ÜN~1     <DIR>     2026-12-18  11:56  Dir_Ünïcode
+mdir	LATIN_~1 TXT        17 2024-07-15  13:11  Latin_Ébène.txt
+mdir	SHORT    TXT         9 2024-07-15  13:19 
+mdir	CYR___~1 TXT        20 2024-07-15  13:13  cyr_Жёлтый.txt
+mdir	FULLWI~1 TXT        23 2024-07-15  13:17  fullwidth_ＡＢＣ.txt
+mdir	GERMAN~1 TXT        18 2024-07-15  13:14  german_Straße.txt
+mdir	GREEK_~1 TXT        22 2024-07-15  13:12  greek_Σοφίας.txt
+mdir	PLAIN_~1 TXT        16 2024-07-15  13:18  plain_Readme.TXT
+mdir	TURK_D~1 TXT        19 2024-07-15  13:15  turk_dotless_ı.txt
+mdir	TURK__~1 TXT        18 2024-07-15  13:16  turk_İstanbul.txt
+mdir	é_clash  txt        12 2024-07-15  13:21 
+mdir	X_CLASH  TXT        11 2024-07-15  13:22  É_clash.txt
+mdir	       12 files                 185 bytes
+mdir	                          1 001 472 bytes free
+mdir	

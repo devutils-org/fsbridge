@@ -305,3 +305,97 @@ fn walkdir_find(dir: &Path, name: &str) -> Option<std::path::PathBuf> {
     }
     None
 }
+
+#[path = "../../fsbridge-fat/tests/common/case_tz.rs"]
+mod case_tz;
+
+/// Case-insensitive lookup (FAT long names + 8.3 aliases, exFAT up-case
+/// table and NameHash) and `--fat-utc-offset` against the kernel vfat/exfat
+/// drivers, mtools and fsck.exfat. With `FSBRIDGE_UPDATE_FIXTURES=1`, also
+/// refreshes the committed fixtures of `fsbridge-fat/tests/case_tz.rs`.
+#[test]
+#[ignore = "needs docker (privileged, loop devices on disposable images)"]
+fn fat_exfat_case_lookup_and_utc_offset_match_oracles() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("case-tz");
+    case_tz::write_inputs(&out);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = root.join("scripts/make-foreign-fixtures.sh");
+    let st = std::process::Command::new(&script)
+        .arg("--case-tz-build")
+        .arg(&out)
+        .status()
+        .unwrap();
+    assert!(st.success(), "case-tz image build failed");
+    let mut fat = std::fs::read(out.join("fat.img")).unwrap();
+    case_tz::fat_patch(&mut fat);
+    std::fs::write(out.join("fat.img"), fat).unwrap();
+    let base = std::fs::read(out.join("exfat.img")).unwrap();
+    for (name, data) in case_tz::exfat_variants(&base) {
+        std::fs::write(out.join(name), data).unwrap();
+    }
+    let st = std::process::Command::new(&script)
+        .arg("--case-tz-oracle")
+        .arg(&out)
+        .status()
+        .unwrap();
+    assert!(st.success(), "case-tz oracle failed");
+    let text = std::fs::read_to_string(out.join("oracle.tsv")).unwrap();
+    let oracle = case_tz::Oracle::parse(&text);
+    let open = |img: &str, off: i32| {
+        fsbridge_engine::open_volume_with(
+            &out.join(img),
+            None,
+            &fsbridge_engine::OpenOptions {
+                fat_utc_offset_minutes: off,
+            },
+        )
+        .unwrap()
+        .reader
+    };
+    let report = case_tz::check(&oracle, &open);
+    eprintln!("{report}");
+
+    // The CLI flag reaches the reader: stat through the binary at +02:00
+    // and -05:30 equals the kernel vfat driver with time_offset=120 / -330.
+    for (flag, off) in [("+02:00", 120), ("-05:30", -330)] {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_fsbridge"))
+            .args([
+                "--json",
+                "--fat-utc-offset",
+                flag,
+                "stat",
+                &format!("{}:/PLAIN_README.TXT", out.join("fat.img").display()),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        let k = oracle.time[&("fat.img".to_string(), off, "plain_Readme.TXT".to_string())].0;
+        assert_eq!(
+            v["metadata"]["mtime"]["secs"].as_i64(),
+            Some(k.secs),
+            "{flag}: {v}"
+        );
+    }
+
+    if std::env::var_os("FSBRIDGE_UPDATE_FIXTURES").is_some() {
+        let fx = root.join("crates/fsbridge-fat/tests/fixtures/case-tz");
+        std::fs::create_dir_all(&fx).unwrap();
+        for img in ["fat.img", "exfat.img"] {
+            let data = std::fs::read(out.join(img)).unwrap();
+            std::fs::write(
+                fx.join(format!("{img}.sparse")),
+                case_tz::sparse_encode(&data),
+            )
+            .unwrap();
+        }
+        std::fs::write(fx.join("oracle.tsv"), &text).unwrap();
+        eprintln!("fixtures refreshed in {}", fx.display());
+    }
+}
