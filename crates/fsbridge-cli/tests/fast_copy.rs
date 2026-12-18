@@ -21,8 +21,8 @@ use fsbridge_native::{NativeReader, NativeWriter};
 use fsbridge_testkit::manifest::{compare, of_dir, CompareOptions};
 use fsbridge_transfer::journal::ResumeState;
 use fsbridge_transfer::{
-    build_plan, exec_labels, execute, FastCopy, OutcomeStatus, Progress, TransferOptions,
-    TransferReport, TransferStatus,
+    build_plan, exec_labels, execute, FastCopy, Progress, TransferOptions, TransferReport,
+    TransferStatus,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -167,7 +167,9 @@ enum Kernel {
     /// Fails with EIO (a real error, not a refusal).
     Eio,
     /// Copies (with the real native sink) from this decoy file instead of
-    /// the source: wrong data written by "the kernel".
+    /// the source: wrong data written by "the kernel". Only the Linux
+    /// test uses it (kernel copy is `copy_file_range`).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Decoy(PathBuf),
 }
 
@@ -388,7 +390,10 @@ fn wrong_kernel_data_is_detected_and_never_committed() {
         assert_eq!(r.status, TransferStatus::IntegrityFailure, "{verify:?}");
         let f: Vec<_> = r.failures().collect();
         assert_eq!(f.len(), 1);
-        assert_eq!(f[0].status, OutcomeStatus::IntegrityFailed);
+        assert_eq!(
+            f[0].status,
+            fsbridge_transfer::OutcomeStatus::IntegrityFailed
+        );
         assert!(f[0].error.as_deref().unwrap().contains("hash mismatch"));
         assert!(!dst.join("a.bin").exists(), "corrupt file committed");
     }
