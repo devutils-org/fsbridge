@@ -1,0 +1,28 @@
+[package]
+name = "fsbridge-btrfs"
+description = "Pure-Rust read-only Btrfs backend for FSBridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fsbridge-block.workspace = true
+fsbridge-core.workspace = true
+sha2.workspace = true
+# zlib (raw deflate) decompression of compressed extents.
+miniz_oxide = "0.8"
+# zstd decompression of compressed extents.
+ruzstd = "0.8"
+# xxhash64 metadata/data checksums (already a dependency of ruzstd).
+twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
+
+[dev-dependencies]
+proptest.workspace = true
+fsbridge-testkit = { path = "../fsbridge-testkit" }
+blake3.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

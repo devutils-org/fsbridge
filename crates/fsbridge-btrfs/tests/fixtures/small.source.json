@@ -1,0 +1,474 @@
+{
+  "entries": {
+    "links": {
+      "kind": "dir",
+      "size": 0,
+      "mode": 493,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73293707
+      ],
+      "blake3": null,
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "links/abs_link": {
+      "kind": "symlink",
+      "size": 15,
+      "mode": 511,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73238956
+      ],
+      "blake3": null,
+      "link_target": "/text/hello.txt",
+      "xattrs": {},
+      "link_group": null
+    },
+    "links/dangling": {
+      "kind": "symlink",
+      "size": 14,
+      "mode": 511,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73238956
+      ],
+      "blake3": null,
+      "link_target": "does/not/exist",
+      "xattrs": {},
+      "link_group": null
+    },
+    "links/dir_link": {
+      "kind": "symlink",
+      "size": 7,
+      "mode": 511,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73238956
+      ],
+      "blake3": null,
+      "link_target": "../text",
+      "xattrs": {},
+      "link_group": null
+    },
+    "links/hard_a": {
+      "kind": "file",
+      "size": 12,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73238956
+      ],
+      "blake3": "be92c39af7f98640c2abb886d105ff22758090efef4a9b1a28ed4721b9e5d822",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": "links/hard_a"
+    },
+    "links/loop_a": {
+      "kind": "symlink",
+      "size": 6,
+      "mode": 511,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73238956
+      ],
+      "blake3": null,
+      "link_target": "loop_b",
+      "xattrs": {},
+      "link_group": null
+    },
+    "links/loop_b": {
+      "kind": "symlink",
+      "size": 6,
+      "mode": 511,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73238956
+      ],
+      "blake3": null,
+      "link_target": "loop_a",
+      "xattrs": {},
+      "link_group": null
+    },
+    "links/multi.txt": {
+      "kind": "file",
+      "size": 11,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73293707
+      ],
+      "blake3": "4da2e10923d6393c48ca6189cdb545c054ed48103054b94bd6cc7e5b27ea116e",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": "links/multi.txt"
+    },
+    "links/multi_2": {
+      "kind": "file",
+      "size": 11,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73293707
+      ],
+      "blake3": "4da2e10923d6393c48ca6189cdb545c054ed48103054b94bd6cc7e5b27ea116e",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": "links/multi.txt"
+    },
+    "links/rel_link": {
+      "kind": "symlink",
+      "size": 10,
+      "mode": 511,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73238956
+      ],
+      "blake3": null,
+      "link_target": "target.txt",
+      "xattrs": {},
+      "link_group": null
+    },
+    "links/slow_symlink_over_60_bytes": {
+      "kind": "symlink",
+      "size": 104,
+      "mode": 511,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73238956
+      ],
+      "blake3": null,
+      "link_target": "../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../text/hello.txt",
+      "xattrs": {},
+      "link_group": null
+    },
+    "links/sub": {
+      "kind": "dir",
+      "size": 0,
+      "mode": 493,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73293707
+      ],
+      "blake3": null,
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "links/sub/multi_3": {
+      "kind": "file",
+      "size": 11,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73293707
+      ],
+      "blake3": "4da2e10923d6393c48ca6189cdb545c054ed48103054b94bd6cc7e5b27ea116e",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": "links/multi.txt"
+    },
+    "links/target.txt": {
+      "kind": "file",
+      "size": 12,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73238956
+      ],
+      "blake3": "be92c39af7f98640c2abb886d105ff22758090efef4a9b1a28ed4721b9e5d822",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": "links/hard_a"
+    },
+    "sparse": {
+      "kind": "dir",
+      "size": 0,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1700000000,
+        0
+      ],
+      "blake3": null,
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "sparse/all_hole.bin": {
+      "kind": "file",
+      "size": 5242880,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        71064142
+      ],
+      "blake3": "4b60515d7642c4810e21ee025f8663895426addec9f08c52a3fa03c4162b84a9",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "sparse/mid.bin": {
+      "kind": "file",
+      "size": 1048576,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1700000000,
+        0
+      ],
+      "blake3": "bd6c5804a68144bb0ad62857920921906f6b25bf75afb2ff8e2a9c79adc9a2fa",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "sparse/random_inline.dat": {
+      "kind": "file",
+      "size": 2476,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1797587336,
+        352086671
+      ],
+      "blake3": "83206808b25ec857b8b0a1839ad6c8431e21d3cd3a3327eb7cc3ee1ee4e23877",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "text": {
+      "kind": "dir",
+      "size": 0,
+      "mode": 493,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        56918836
+      ],
+      "blake3": null,
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "text/hello.txt": {
+      "kind": "file",
+      "size": 15,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        56866255
+      ],
+      "blake3": "74c6758e448cb3d0bf5762692b4520dd2d9ba1d99bc07bfcfa4957aea68f1758",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "text/lorem.txt": {
+      "kind": "file",
+      "size": 56000,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        56918836
+      ],
+      "blake3": "89f7c25e6e06198b48f42aed6345f33d3a999785fa87e6272e28ba742013dfba",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "unicode": {
+      "kind": "dir",
+      "size": 0,
+      "mode": 493,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        72268168
+      ],
+      "blake3": null,
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "unicode/café_nfd.txt": {
+      "kind": "file",
+      "size": 14,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        72227887
+      ],
+      "blake3": "3967d44ee62ec1cb9f58388bf61b87c4e96bf1bec52d0bb3f2ef8945d6865be5",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "unicode/café_nfc.txt": {
+      "kind": "file",
+      "size": 13,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        72189966
+      ],
+      "blake3": "a0098a8d6f71396b5faa5885418e34d4b77f822ed0ff7498b94d6febc82f1eac",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "unicode/emoji_🚀.txt": {
+      "kind": "file",
+      "size": 14,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        72247827
+      ],
+      "blake3": "e88c2861297b7480c5be3b601650612cdfeb494c817b0f251cb5d22d2bad7ed7",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "unicode/Ñandú": {
+      "kind": "file",
+      "size": 7,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        72268168
+      ],
+      "blake3": "390c5210af13756acca5896f9d0321a42117960f73451d5966d398ae5fcd816f",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "unicode/Ελληνικά.md": {
+      "kind": "file",
+      "size": 19,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        72257888
+      ],
+      "blake3": "622ee72fc276515fbcb36c6c8070239c35e289c24b2861a31bd8dd5828e9b39d",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "unicode/日本語.txt": {
+      "kind": "file",
+      "size": 13,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        72237967
+      ],
+      "blake3": "f722e3123d109652b7db290381a54ea908704de42ff95094f5ca103a61d6e4f7",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "xattr": {
+      "kind": "dir",
+      "size": 0,
+      "mode": 493,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73572232
+      ],
+      "blake3": null,
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "xattr/big_value.txt": {
+      "kind": "file",
+      "size": 9,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73572232
+      ],
+      "blake3": "3221a5829ca35bdd13c741dd03acced9b4482e69808bd2c55351f8c81fe7db52",
+      "link_target": null,
+      "xattrs": {
+        "user.big": "767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676"
+      },
+      "link_group": null
+    },
+    "xattr/tagged.txt": {
+      "kind": "file",
+      "size": 6,
+      "mode": 420,
+      "uid": 1000,
+      "gid": 1000,
+      "mtime": [
+        1797587335,
+        73548031
+      ],
+      "blake3": "8d167b1f3f15441397343f3e77ff8db589926a105fcf95f066e235828799f5e8",
+      "link_target": null,
+      "xattrs": {
+        "user.comment": "68656c6c6f207861747472",
+        "user.mime_type": "746578742f706c61696e"
+      },
+      "link_group": null
+    }
+  }
+}

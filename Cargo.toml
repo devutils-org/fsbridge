@@ -23,6 +23,7 @@ fsbridge-metadata = { path = "crates/fsbridge-metadata" }
 fsbridge-integrity = { path = "crates/fsbridge-integrity" }
 fsbridge-transfer = { path = "crates/fsbridge-transfer" }
 fsbridge-engine = { path = "crates/fsbridge-engine" }
+fsbridge-btrfs = { path = "crates/fsbridge-btrfs" }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
