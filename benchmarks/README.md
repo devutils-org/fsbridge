@@ -51,9 +51,8 @@ Tableau complet (avec `--no-journal`, `-j16`, clone reflink) : `summary.md`.
   (2,85 s contre 2,61 s, 1,9 s de CPU) — voir `cpu-analysis.txt`. Le
   hachage BLAKE3 + relecture (`verified`) coûte ≈ 10 % de temps.
 - **Petits fichiers** : `verified` (défaut) égale `cp` ; `fast` et `-j16`
-  égalent rsync. Coût mémoire : ≈ 3 KiB par entrée planifiée (plan +
-  journal), d'où 65–110 MiB pour 20 000 fichiers ; les tampons de données
-  restent bornés (≈ 20 MiB pour les gros fichiers).
+  égalent rsync. Les tampons de données restent bornés (≈ 20 MiB pour les
+  gros fichiers). Coût par entrée : voir « Très grands arbres » ci-dessous.
 - **Image ext4** : fsbridge extrait 2,8× plus vite que `debugfs rdump`, le
   seul extracteur sans montage disponible ici, **et** vérifie l'intégrité.
 - `--no-journal` s'est montré plus lent que le mode journalisé sur les gros
@@ -62,3 +61,23 @@ Tableau complet (avec `--no-journal`, `-j16`, clone reflink) : `summary.md`.
   différée, ce qui raccourcit le `sync` final.
 - Non mesuré : reprise après interruption, supports lents (USB/HDD), cache
   chaud, autres systèmes de fichiers de destination, macOS/Windows.
+
+## Très grands arbres (mémoire)
+
+Pic de mémoire résidente (`fsbridge-lab measure`, getrusage), fichiers vides,
+1 000 par répertoire, copie hôte → hôte ; 200 k sur tmpfs, 1 M sur btrfs
+(pas assez d'inodes en tmpfs). Une seule mesure par case sauf mention ; les
+durées sont bruitées.
+
+| Scénario | avant (301196f) | après |
+|---|---|---|
+| 200 k, copie | 471 MiB, 7,3 s (2 essais) | 56,6 MiB, 5,7 s |
+| 200 k, simulation | 279,6 MiB, 1,66 s | 36,6 MiB, 1,59 s |
+| 200 k, reprise d'un transfert fini | 590,6 MiB, 2,7 s | 73,2 MiB, 3,2 s |
+| 200 k dans **un seul** répertoire, copie | 455,0 MiB, 7,4 s | 67,5 MiB, 5,8 s |
+| 1 M, copie | 2 390 MiB, 78,6 s | 169,1 MiB, 69,2 s |
+| 1 M, simulation | 1 470 MiB, 18,8 s | 142,4 MiB, 15,0 s |
+| 1 M, reprise d'un transfert fini | 3 081 MiB, 23,1 s | 319,7 MiB, 20,3 s |
+
+Non mesuré : l'effet de `--spill-threshold-mib` plus bas ; `benchmarks/mem.sh`
+(images ext4) n'a pas encore été exécuté.

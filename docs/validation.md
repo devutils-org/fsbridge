@@ -68,7 +68,7 @@ bon octet avec hachages corrects.
 
 ## Résultats (2026-12-18, Linux x86_64, `main` après fusion des 5 chantiers)
 
-- `cargo test --workspace` : 193 tests réussis, 0 échec, 15 ignorés (labos
+- `cargo test --workspace` : 206 tests réussis, 0 échec, 15 ignorés (labos
   Docker, lancés séparément).
 - CI GitHub : Linux, Windows et macOS natifs au vert.
 - ext4 : 11 variantes × 494 entrées, 0 écart ; GPT et MBR à 2 partitions.
@@ -115,5 +115,10 @@ bon octet avec hachages corrects.
   libfshfs n'a pas de type 1, hfsfuse n'a pas les types 1, 9 et 10. Le type 1
   n'est vérifié que contre l'original. Fuzz par mutation : 6 000 + 300 + 300
   mutants, 0 panique. **Aucune image écrite par macOS** n'a pu servir.
+- Plan en flux : `large_tree.rs` (plan et rapport identiques en mémoire et
+  après débordement), injection de faute dans le fichier de débordement,
+  `DoneSet` contre un modèle, journal d'une version précédente repris ; à la
+  main : copie interrompue avec l'ancien binaire reprise par le nouveau,
+  200 000 fichiers, `verify` 200 000 ok.
 - Fuzz : 0 panique échappée (voir `docs/security.md`), y compris par
   mutation des vraies images APFS (100 000 mutants), HFS+, Btrfs, XFS et NTFS.

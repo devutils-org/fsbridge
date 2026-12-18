@@ -14,8 +14,8 @@ Priorités proposées, de la plus utile à la plus lointaine.
 3. **Tests natifs** : la CI exécute les tests sur macOS et Windows ;
    implémenter `scan` (IOKit / SetupAPI) ; valider `platform.rs` Windows
    (horodatages, attributs, ADS) sur une vraie machine.
-4. **Plan en flux** pour les très grands arbres (aujourd'hui ≈ 3 KiB par
-   entrée en mémoire).
+4. **Grands arbres** : plan en flux fait (169 MiB pour 1 M entrées) ; reste
+   `verify` en flux, et la reprise après arrêt brutal (journal en tampon).
 
 ## Moyen terme
 5. FAT/exFAT : vérifier le repli de casse face à Windows ; retirer le point

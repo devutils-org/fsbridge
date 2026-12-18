@@ -55,7 +55,7 @@ FSBridge est un espace de travail Rust de 19 crates (≈ 25 000 lignes de code, 
 | CI GitHub | `.github/workflows/ci.yml` sur `devutils-org/fsbridge` | lint, deny, tests Linux, **tests natifs macOS et Windows**, labo étranger, compilation croisée : tout au vert |
 | Qualité | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo deny check` | propres |
 
-Total `cargo test --workspace` : 193 tests réussis, 0 échec, 15 ignorés
+Total `cargo test --workspace` : 206 tests réussis, 0 échec, 15 ignorés
 (laboratoires Docker lancés séparément : tous réussis). Les « tests » proptest
 représentent chacun des centaines de cas.
 
@@ -114,8 +114,9 @@ Interprétation (détails dans `benchmarks/README.md`) :
   mesuré, pas supposé ;
 - la vérification complète (hachage + relecture) coûte ≈ 10 % ;
 - extraction d'image ext4 2,8× plus rapide que `debugfs rdump`, avec intégrité ;
-- mémoire : 20 MiB pour les gros fichiers ; ≈ 3 KiB par entrée planifiée
-  (65–110 MiB pour 20 000 fichiers) ;
+- mémoire : 20 MiB pour les gros fichiers ; pour un million de fichiers
+  vides, pic de 169 MiB en copie (2,3 GiB avant le plan en flux), 142 MiB en
+  simulation, 320 MiB en reprise (3 GiB avant) — une mesure par scénario ;
 - non mesuré : supports lents (USB/HDD), reprise, autres FS de destination,
   macOS/Windows.
 
@@ -138,6 +139,7 @@ Interprétation (détails dans `benchmarks/README.md`) :
 | image `macos-14` retirée par GitHub ; miroirs Zig en échec | CI | `macos-latest` ; Zig depuis PyPI |
 | `ruzstd` 0.8 (zstd Btrfs) : bombe de décompression, RUSTSEC-2026-0344 ; l'agent avait aussi déclaré à tort « aucune nouvelle dépendance » | `cargo deny` à l'intégration | `ruzstd` 0.9.1 ; labo zstd revérifié (0 écart) |
 | `--fat-utc-offset` : panique sur certaines entrées non ASCII ; `i32::MIN` passait la borne ; décalage non inscrit au journal | revue adversariale | corrigés, testés |
+| reprise : une écriture du fichier de débordement en échec décalait tous les enregistrements suivants | revue de l'agent | octets rejetés, test d'injection de faute |
 | decmpfs : amplification mémoire (256 fichiers × 16 MiB en cache) | revue adversariale | cache borné à 64 KiB par fichier |
 | 10 défauts majeurs dans les 4 nouveaux lecteurs et NTFS (débordements, boucles, données périmées, contrôles manquants) | revue adversariale par agent | corrigés avec un test qui échouait avant |
 
@@ -192,7 +194,7 @@ images de test APFS téléchargées dans `fixtures/generated/` (ignoré par git)
    sur de vrais fichiers compressés.
 2. Essais manuels sur un vrai Windows et un vrai Mac (copie depuis de vraies
    clés/disques en lecture seule) ; `scan` macOS/Windows.
-3. Plan de transfert en flux pour les arbres de plusieurs millions d'entrées.
+3. `verify` en flux ; reprise après arrêt brutal (journal en tampon).
 4. Btrfs multi-périphériques, XFS temps réel, choix du sous-volume Btrfs.
 5. Suivre les signalements en amont (section 6).
 6. Montage macOS/Windows.

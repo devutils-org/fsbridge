@@ -93,6 +93,21 @@ constatée en pratique est un bug.
   écrasement retombe sur `link`+`unlink`, puis sur un contrôle d'existence +
   `rename` qui a une fenêtre de course (rapportée dans les notes).
 - Propriétaire : appliqué seulement en root avec `--preserve-owner`.
+- **Mémoire des très grands arbres** : plan et résultats sont des
+  enregistrements compacts ; au-delà de 64 MiB chacun (`--spill-threshold-mib`),
+  ils débordent dans `<répertoire d'état>/spill` (fichier supprimé dès sa
+  création et en 0600 sous Unix, supprimé à la fermeture sous Windows ; il
+  contient chemins source et métadonnées). Mesuré : 169 MiB de pic pour une
+  copie d'un million d'entrées (2,3 GiB avant). Restent proportionnels au
+  nombre d'entrées : les clés de collision du plus large répertoire en cours
+  (≈ 160 o par entrée d'un répertoire plat), la table de nœuds du lecteur
+  (≈ 60–75 o par nœud pour l'hôte), l'ensemble des entrées déjà faites lors
+  d'une reprise (≈ 100 o par entrée), la liste des blocages d'un plan refusé,
+  et `verify`, qui charge encore tout le journal en mémoire.
+- **Reprise après un arrêt brutal** (SIGKILL, ou SIGINT qui n'annule pas
+  proprement) : un fichier déjà mis en place dont la ligne « fait » était
+  encore en tampon dans le journal fait refuser `resume` (« existe déjà à la
+  destination »). Défaut antérieur, reproduit, non corrigé.
 
 ## Plateformes
 

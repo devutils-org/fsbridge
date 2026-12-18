@@ -496,7 +496,7 @@ fn resume_after_interruption() {
             >= 1 << 20,
         "no checkpoint recorded: {recs:?}"
     );
-    let done: HashSet<String> = st.done.keys().cloned().collect();
+    let done: HashSet<String> = st.done.keys().collect();
     let plan = build_plan(
         &fs,
         &VPath::parse("/binary").unwrap(),
