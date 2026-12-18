@@ -1,0 +1,16 @@
+[package]
+name = "fsbridge-fat"
+description = "Pure-Rust read-only FAT12/16/32 and exFAT backends for FSBridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fsbridge-block.workspace = true
+fsbridge-core.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

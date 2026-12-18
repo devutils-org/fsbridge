@@ -18,7 +18,9 @@ pub mod traits;
 
 pub use caps::{Capabilities, CaseSensitivity, NameRules, Support};
 pub use error::{FsError, Result};
-pub use meta::{DirEntry, FileType, FsName, Metadata, Timestamp, Xattr};
+pub use meta::{
+    days_from_civil as days_from_civil_pub, DirEntry, FileType, FsName, Metadata, Timestamp, Xattr,
+};
 pub use path::VPath;
 pub use traits::{
     FileSink, FilesystemReader, FilesystemWriter, NodeId, ReaderExt, VolumeInfo, WriteOptions,

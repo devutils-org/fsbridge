@@ -25,6 +25,8 @@ fn main() {
                 seed: arg(&args, "--seed", 42),
                 many_files: arg(&args, "--many", 200),
                 big_file_mib: arg(&args, "--big-mib", 8),
+                depth: arg(&args, "--depth", 40),
+                fat_safe: args.iter().any(|a| a == "--fat-safe"),
                 ..Default::default()
             };
             dataset::generate(&dir, &p)

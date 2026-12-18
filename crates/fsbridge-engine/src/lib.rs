@@ -203,6 +203,10 @@ pub fn backend_for(kind: FsKind) -> Option<OpenFn> {
         FsKind::Ext2 | FsKind::Ext3 | FsKind::Ext4 => {
             Some(|d| Ok(Arc::new(fsbridge_ext4::Ext4Fs::open(d)?)))
         }
+        FsKind::Fat12 | FsKind::Fat16 | FsKind::Fat32 => {
+            Some(|d| Ok(Arc::new(fsbridge_fat::FatFs::open(d)?)))
+        }
+        FsKind::Exfat => Some(|d| Ok(Arc::new(fsbridge_fat::ExfatFs::open(d)?))),
         _ => None,
     }
 }
@@ -323,10 +327,13 @@ pub fn open_location(loc: &Location) -> Result<(Arc<dyn FilesystemReader>, VPath
 /// Static capability rows for every known filesystem (implemented or not),
 /// for `fsbridge capabilities`. Unimplemented formats are listed honestly.
 pub fn all_capabilities() -> Vec<Capabilities> {
-    let mut v = vec![fsbridge_ext4::ext4_capabilities()];
+    let mut v = vec![
+        fsbridge_ext4::ext4_capabilities(),
+        fsbridge_fat::fat::fat_capabilities(),
+        fsbridge_fat::exfat::exfat_capabilities(),
+    ];
     for (fs, note) in [
         ("ntfs", "detection only; read backend planned (P1)"),
-        ("exfat", "detection only; read backend planned (P1)"),
         (
             "apfs",
             "detection only (container); read backend planned (P1)",

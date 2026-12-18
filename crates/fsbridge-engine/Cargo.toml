@@ -11,6 +11,7 @@ fsbridge-core.workspace = true
 fsbridge-partition.workspace = true
 fsbridge-probe.workspace = true
 fsbridge-ext4.workspace = true
+fsbridge-fat.workspace = true
 fsbridge-native.workspace = true
 serde.workspace = true
 

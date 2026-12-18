@@ -408,6 +408,7 @@ dependencies = [
  "fsbridge-block",
  "fsbridge-core",
  "fsbridge-ext4",
+ "fsbridge-fat",
  "fsbridge-native",
  "fsbridge-partition",
  "fsbridge-probe",
@@ -417,6 +418,15 @@ dependencies = [
 
 [[package]]
 name = "fsbridge-ext4"
+version = "0.1.0"
+dependencies = [
+ "fsbridge-block",
+ "fsbridge-core",
+ "proptest",
+]
+
+[[package]]
+name = "fsbridge-fat"
 version = "0.1.0"
 dependencies = [
  "fsbridge-block",

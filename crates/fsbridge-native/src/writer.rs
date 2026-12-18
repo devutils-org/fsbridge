@@ -325,6 +325,25 @@ impl FilesystemWriter for NativeWriter {
                 }
             }
         }
+        // Sources without POSIX modes (FAT, exFAT): honour the DOS read-only bit.
+        if let (None, Some(attrs), false) = (md.mode, md.dos_attributes, is_link) {
+            if attrs & 0x01 != 0 && md.file_type == FileType::Regular {
+                let cur = std::fs::symlink_metadata(&p).map_err(|e| crate::io_err(&p, e))?;
+                #[cfg(unix)]
+                let m = {
+                    use std::os::unix::fs::PermissionsExt;
+                    cur.permissions().mode() & 0o7777 & !0o222
+                };
+                #[cfg(not(unix))]
+                let m = {
+                    let _ = cur;
+                    0o444
+                };
+                if let Err(e) = platform::chmod(&p, m) {
+                    notes.push(format!("read-only attribute not applied: {e}"));
+                }
+            }
+        }
         if md.mtime.is_some() || md.atime.is_some() {
             if let Err(e) = platform::set_times(&p, md.atime, md.mtime) {
                 notes.push(format!("timestamps not applied: {e}"));

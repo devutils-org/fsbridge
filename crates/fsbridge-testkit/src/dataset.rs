@@ -21,6 +21,9 @@ pub struct Profile {
     pub xattrs: bool,
     /// Create a git repository (needs `git`).
     pub git: bool,
+    /// Only content representable on FAT/exFAT/NTFS (no links, special
+    /// files, modes, xattrs, hostile names, dates outside 1980-2107).
+    pub fat_safe: bool,
 }
 
 impl Default for Profile {
@@ -33,6 +36,7 @@ impl Default for Profile {
             hostile_names: true,
             xattrs: true,
             git: true,
+            fat_safe: false,
         }
     }
 }
@@ -164,7 +168,7 @@ pub fn generate(root: &Path, p: &Profile) -> std::io::Result<Vec<String>> {
     // Links.
     write(&root.join("links/target.txt"), b"link target\n")?;
     #[cfg(unix)]
-    {
+    if !p.fat_safe {
         use std::os::unix::fs::symlink;
         let l = root.join("links");
         symlink("target.txt", l.join("rel_link"))?;
@@ -185,7 +189,7 @@ pub fn generate(root: &Path, p: &Profile) -> std::io::Result<Vec<String>> {
     }
     // Modes.
     #[cfg(unix)]
-    {
+    if !p.fat_safe {
         use std::os::unix::fs::PermissionsExt;
         let m = root.join("modes");
         for (name, mode) in [
@@ -205,7 +209,7 @@ pub fn generate(root: &Path, p: &Profile) -> std::io::Result<Vec<String>> {
         unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) };
     }
     // Hostile names.
-    if p.hostile_names {
+    if p.hostile_names && !p.fat_safe {
         let h = root.join("hostile");
         for name in [
             "README",
@@ -231,7 +235,12 @@ pub fn generate(root: &Path, p: &Profile) -> std::io::Result<Vec<String>> {
     }
     // Timestamps (set after content; directories last).
     #[cfg(unix)]
-    {
+    if p.fat_safe {
+        write(&root.join("times/even.txt"), b"even")?;
+        set_mtime(&root.join("times/even.txt"), 1_600_000_000, 0);
+        write(&root.join("times/y2100.txt"), b"y2100")?;
+        set_mtime(&root.join("times/y2100.txt"), 4_102_444_800, 0);
+    } else {
         write(&root.join("times/ns.txt"), b"ns")?;
         set_mtime(&root.join("times/ns.txt"), 1_700_000_000, 123_456_789);
         write(&root.join("times/pre1970.txt"), b"old")?;
@@ -242,7 +251,7 @@ pub fn generate(root: &Path, p: &Profile) -> std::io::Result<Vec<String>> {
         set_mtime(&root.join("times/odd_seconds.txt"), 1_600_000_001, 0);
     }
     // Extended attributes.
-    if p.xattrs {
+    if p.xattrs && !p.fat_safe {
         write(&root.join("xattr/tagged.txt"), b"tagged")?;
         write(&root.join("xattr/big_value.txt"), b"big xattr")?;
         let big = "v".repeat(900); // > in-inode space, < 1 KiB block: forces an external xattr block
@@ -264,7 +273,7 @@ pub fn generate(root: &Path, p: &Profile) -> std::io::Result<Vec<String>> {
         }
     }
     // Git project.
-    if p.git {
+    if p.git && !p.fat_safe {
         let g = root.join("git-project");
         write(&g.join("src/main.rs"), b"fn main() { println!(\"hi\"); }\n")?;
         write(&g.join("README.md"), b"# demo\n")?;
