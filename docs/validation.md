@@ -63,6 +63,7 @@ xattrs `user.*` (dont 900 octets), un dépôt git à dates fixes.
 | montage | `fsbridge mount` | lecture directe de la même image |
 | transfert | moteur | arbre attendu ; hachages ; `verify` |
 | copie rapide hôte | `fsbridge copy --fast-copy` sur tmpfs/ext4/Btrfs/XFS montés depuis des images jetables | `sha256sum` (coreutils) ; `cp --reflink=always` (peut-on cloner ?) ; `filefrag -v` (extents `shared`) ; copie normale (`never`) |
+| reprise après SIGKILL | `fsbridge copy` réel tué (`kill -KILL`) à 8 points, puis `fsbridge resume` (conteneur Alpine) | `rsync -aHAXc -n -i` contre une copie non interrompue ; `rsync -rlHDc` et `diff -r` contre la source ; `fsbridge verify` |
 
 ## Injection de fautes
 
@@ -172,6 +173,25 @@ bon octet avec hachages corrects.
   3.9, 3.10, 3.14) : version et cluster = manifeste, somme FSRS correcte,
   version des points de contrôle = en-tête, copie de l'en-tête identique sauf
   le volume mis à niveau (copie restée en 3.4) ; 4 500 mutants, 0 panique.
+- Reprise après arrêt brutal (`crates/fsbridge-cli/tests/crash_resume.rs`,
+  `scripts/lab-crash-resume.sh`) : reproduit d'abord sur l'ancien code (tué
+  à 30 et 40 entrées sur 513 : `resume` refusé, « 0 entries already done »,
+  13 collisions). Après correction : sur l'hôte, 13 processus tués
+  (`verified` 7, `strict` 3, `preserve` 3) ; dans le conteneur, 2 × 8
+  processus tués (`verified`, `strict`) : `resume` code 0, 0 différence
+  rsync contre la copie de référence (contenu, modes, dates, liens,
+  xattrs, fifo) et contre la source, 0 différence `diff -r`, aucun `.part`
+  restant, `verify` code 0 (2 exécutions complètes du labo) ; 1 à 2 entrées
+  re-vérifiées dans 3 à 4 des 16 essais (la fenêtre entre mise en place et
+  `done` est maintenant étroite). Fenêtres
+  exactes testées sans processus (`journal_crash.rs`) : fin de journal
+  déchirée ou remplie de zéros, ligne corrompue suivie d'enregistrements
+  valides (refus), entrées `started` déjà en place (fichier identique ou
+  différent, lien physique, lien symbolique correct ou faux).
+- `verify` en flux : index contre un modèle (20 000 destinations, états
+  successifs, avec et sans débordement, < 48 o par entrée hors journal) ;
+  1 M entrées : 157 MiB et 24 s contre 1 006 MiB et 730 s
+  (`benchmarks/README.md`).
 - Fuzz : 0 panique échappée (voir `docs/security.md`), y compris par
   mutation des vraies images APFS (100 000 mutants), HFS+, Btrfs, XFS et NTFS.
 - Copie rapide hôte (`lab_fastcopy`, noyau 7.3.7, Alpine, fichier de

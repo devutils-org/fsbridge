@@ -54,6 +54,9 @@ capabilities` et [`docs/capabilities.md`](docs/capabilities.md).
   rapportée ; `strict` refuse, `preserve` la conserve dans un manifeste.
 - **Intégrité** : BLAKE3 (défaut) ou SHA-256, niveaux `fast`, `verified`
   (défaut), `strict`.
+- **Reprise** : `resume` après Ctrl-C ou arrêt brutal (SIGKILL testé) ; une
+  entrée interrompue en cours de mise en place est revérifiée, jamais
+  écrasée.
 - **Entrées hostiles** : parseurs en Rust sans `unsafe`, bornes vérifiées,
   fuzzing.
 - **Honnêteté** : ce qui n'est pas fait est refusé avec un message clair et

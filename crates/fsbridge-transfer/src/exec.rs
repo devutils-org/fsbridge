@@ -10,7 +10,7 @@ use crate::report::{
 use crate::store::RecordLog;
 use crate::{FastCopy, Journal, Progress, TransferOptions};
 use fsbridge_core::{
-    FileSink, FileType, FilesystemReader, FilesystemWriter, FsError, ReaderExt, VPath, WriteOptions,
+    FileSink, FileType, FilesystemReader, FilesystemWriter, FsError, VPath, WriteOptions,
 };
 use fsbridge_integrity::{Hasher, VerifyLevel};
 use fsbridge_metadata::sidecar::{hex, Sidecar, SidecarEntry, SIDECAR_DIR};
@@ -63,6 +63,39 @@ enum CopyErr {
 }
 
 impl Ctx<'_> {
+    /// Append a record; a journal that cannot be written stops the transfer
+    /// (resume would not be reliable any more).
+    fn journal(&self, r: &JournalRecord) {
+        if let Some(j) = self.journal {
+            if let Err(err) = j.record(r) {
+                self.abort(format!("cannot write the transfer journal: {err}"));
+            }
+        }
+    }
+
+    /// Record that `dest` is about to be put in place. Must succeed before
+    /// the entry appears under its final name: a killed run then leaves a
+    /// `started` record that lets `resume` recognise (and re-verify) it.
+    /// Flushed to stable storage at `strict` (power-loss ordering).
+    fn journal_started(&self, dest: &VPath) -> Result<(), CopyErr> {
+        let Some(j) = self.journal else {
+            return Ok(());
+        };
+        let r = JournalRecord::Started {
+            dest: dest.to_string(),
+            key: jkey(dest),
+        };
+        let res = if self.opts.verify == VerifyLevel::Strict {
+            j.record_durable(&r)
+        } else {
+            j.record(&r)
+        };
+        res.map_err(|err| {
+            let why = format!("cannot write the transfer journal: {err}");
+            CopyErr::Fatal(FsError::io("transfer journal", err), why)
+        })
+    }
+
     fn abort(&self, reason: String) {
         let mut r = self.abort_reason.lock().unwrap_or_else(|e| e.into_inner());
         if r.is_none() {
@@ -213,7 +246,8 @@ fn copy_file(
         .create_file(&e.dest, &wopts)
         .map_err(CopyErr::Failed)?;
     let mut path = CopyPath::Stream;
-    let res = copy_into(ctx, e, sink.as_mut(), checkpoint, &mut path);
+    let res = copy_into(ctx, e, sink.as_mut(), checkpoint, &mut path)
+        .and_then(|ok| ctx.journal_started(&e.dest).map(|()| ok));
     match res {
         Ok((n, hash, notes)) => {
             sink.commit().map_err(|err| match err.code() {
@@ -388,12 +422,18 @@ fn copy_into(
                         if written_to - last_checkpoint >= ctx.opts.checkpoint_bytes
                             && sink.checkpoint().is_ok()
                         {
-                            j.record(&JournalRecord::Checkpoint {
+                            // A checkpoint that cannot be recorded only costs
+                            // resume progress; the `started` record before
+                            // the commit stops the transfer if the journal
+                            // stays unwritable.
+                            let r = j.record(&JournalRecord::Checkpoint {
                                 dest: e.dest.to_string(),
                                 key: jkey(&e.dest),
                                 offset: written_to,
                             });
-                            last_checkpoint = written_to;
+                            if r.is_ok() {
+                                last_checkpoint = written_to;
+                            }
                         }
                     }
                     let _ = ptx.try_send(buf);
@@ -545,12 +585,16 @@ fn kernel_copy(
                         if pos - last_checkpoint >= ctx.opts.checkpoint_bytes
                             && sink.checkpoint().is_ok()
                         {
-                            j.record(&JournalRecord::Checkpoint {
+                            // Same policy as the streaming path: a lost
+                            // checkpoint only costs resume progress.
+                            let r = j.record(&JournalRecord::Checkpoint {
                                 dest: e.dest.to_string(),
                                 key: jkey(&e.dest),
                                 offset: pos,
                             });
-                            last_checkpoint = pos;
+                            if r.is_ok() {
+                                last_checkpoint = pos;
+                            }
                         }
                     }
                 }
@@ -891,87 +935,19 @@ pub fn execute(
             };
             match &e.action {
                 Action::Symlink { .. } => {
-                    let mut o = outcome(&e, OutcomeStatus::Ok);
-                    let t = e.link_target.as_deref().unwrap_or_default();
-                    if writer.exists(&e.dest).ok().flatten().is_some()
-                        && ctx.resume.done.contains_key(&jkey(&e.dest))
-                    {
-                        o.status = OutcomeStatus::AlreadyDone;
-                        set(i, o);
-                        continue;
-                    }
-                    match writer.symlink(&e.dest, t) {
-                        Ok(()) => {
-                            if t.first() == Some(&b'/') {
-                                o.notes.push("absolute symlink target now refers to the host filesystem namespace".into());
-                            }
-                            o.notes.extend(apply_meta(&ctx, &e));
-                            if let Some(j) = journal {
-                                j.record(&JournalRecord::Done {
-                                    dest: e.dest.to_string(),
-                                    key: jkey(&e.dest),
-                                    src_hex: hex(&e.src.to_bytes()),
-                                    size: 0,
-                                    hash: None,
-                                });
-                            }
-                            set(i, o)
-                        }
-                        Err(err) => set(i, fail(o, &err)),
-                    }
+                    let o = run_symlink(&ctx, &e);
+                    set(i, o);
                 }
                 Action::Special => {
-                    let mut o = outcome(&e, OutcomeStatus::Ok);
-                    match writer.create_special(&e.dest, &e.md) {
-                        Ok(()) => {
-                            o.notes.extend(apply_meta(&ctx, &e));
-                            set(i, o)
-                        }
-                        Err(FsError::Unsupported(m)) => {
-                            o.status = OutcomeStatus::Skipped;
-                            o.notes.push(m);
-                            set(i, o)
-                        }
-                        Err(err) => set(i, fail(o, &err)),
-                    }
+                    let o = run_special(&ctx, &e);
+                    set(i, o);
                 }
                 Action::HardLink { of } => {
                     let first_ok = matches!(
                         lock().status(*of),
                         Some(OutcomeStatus::Ok | OutcomeStatus::AlreadyDone)
                     );
-                    let mut o = outcome(&e, OutcomeStatus::Ok);
-                    if ctx.resume.done.contains_key(&jkey(&e.dest))
-                        && writer.exists(&e.dest).ok().flatten().is_some()
-                    {
-                        o.status = OutcomeStatus::AlreadyDone;
-                    } else if first_ok {
-                        let linked = plan
-                            .entry(*of)
-                            .and_then(|first| writer.hard_link(&first.dest, &e.dest));
-                        match linked {
-                            Ok(()) => {
-                                if let Some(j) = journal {
-                                    j.record(&JournalRecord::Done {
-                                        dest: e.dest.to_string(),
-                                        key: jkey(&e.dest),
-                                        src_hex: hex(&e.src.to_bytes()),
-                                        size: e.md.size,
-                                        hash: None,
-                                    });
-                                }
-                            }
-                            Err(err) => {
-                                o.notes
-                                    .push(format!("hard link failed ({err}); copied instead"));
-                                o = run_file_with(&ctx, &e, o);
-                            }
-                        }
-                    } else {
-                        o.notes
-                            .push("first link was not transferred; copied independently".into());
-                        o = run_file_with(&ctx, &e, o);
-                    }
+                    let o = run_hard_link(&ctx, plan, &e, *of, first_ok);
                     progress.files_done.fetch_add(1, Ordering::Relaxed);
                     set(i, o);
                 }
@@ -1037,7 +1013,7 @@ pub fn execute(
     let failed = entries.count(OutcomeStatus::Failed);
     let integ = entries.count(OutcomeStatus::IntegrityFailed);
     let skipped = entries.count(OutcomeStatus::Skipped);
-    let abort = ctx
+    let mut abort = ctx
         .abort_reason
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1056,10 +1032,19 @@ pub fn execute(
     let dur = t0.elapsed().as_secs_f64();
     let copied = progress.bytes_done.load(Ordering::Relaxed);
     if let Some(j) = journal {
-        j.record(&JournalRecord::Finished {
-            status: format!("{status:?}").to_lowercase(),
-        });
-        j.flush();
+        let r = j
+            .record(&JournalRecord::Finished {
+                status: format!("{status:?}").to_lowercase(),
+            })
+            .and_then(|()| j.flush());
+        if let Err(err) = r {
+            // The outcome stands; only `list` will show it as interrupted.
+            let note = format!("the end of the transfer could not be journaled: {err}");
+            abort = Some(match abort {
+                Some(a) => format!("{a}; {note}"),
+                None => note,
+            });
+        }
     }
     TransferReport {
         id: journal.map(|j| j.header.id.clone()),
@@ -1105,6 +1090,124 @@ fn run_file(ctx: &Ctx, e: &PlanEntry) -> EntryOutcome {
     run_file_with(ctx, e, outcome(e, OutcomeStatus::Ok))
 }
 
+fn done_record(e: &PlanEntry, size: u64, hash: Option<String>) -> JournalRecord {
+    JournalRecord::Done {
+        dest: e.dest.to_string(),
+        key: jkey(&e.dest),
+        src_hex: hex(&e.src.to_bytes()),
+        size,
+        hash,
+    }
+}
+
+/// Hash `size` bytes of a source node.
+fn hash_source_node(
+    reader: &dyn FilesystemReader,
+    node: fsbridge_core::NodeId,
+    size: u64,
+    algo: fsbridge_integrity::HashAlgo,
+) -> Result<String, FsError> {
+    let mut h = Hasher::new(algo);
+    let mut buf = vec![0u8; 1 << 20];
+    let mut off = 0;
+    while off < size {
+        let k = reader.read_at(node, off, &mut buf)?;
+        if k == 0 {
+            return Err(FsError::corrupt("short read"));
+        }
+        h.update(&buf[..k]);
+        off += k as u64;
+    }
+    Ok(h.finalize_hex())
+}
+
+/// Message for an entry that an interrupted run placed but that does not
+/// match the source: it is never overwritten.
+fn left_by_interrupted_run(dest: &VPath, why: &str) -> String {
+    format!(
+        "{dest} was left at the destination by an interrupted run but does not match the source ({why}); it was not overwritten: check it, remove it and resume again"
+    )
+}
+
+/// Finish an entry whose content was already checked: metadata, `strict`
+/// re-check, journal.
+fn finish_adopted(
+    ctx: &Ctx,
+    e: &PlanEntry,
+    mut o: EntryOutcome,
+    hash: Option<String>,
+) -> EntryOutcome {
+    o.notes
+        .push("put in place by an interrupted run; re-verified against the source".into());
+    o.notes.extend(apply_meta(ctx, e));
+    if ctx.opts.verify == VerifyLevel::Strict && e.md.file_type == FileType::Regular {
+        if let Err(m) = strict_check(ctx, e) {
+            o.status = OutcomeStatus::Failed;
+            o.error_code = Some("metadata_mismatch".into());
+            o.error = Some(m);
+            return o;
+        }
+    }
+    let size = if e.md.file_type == FileType::Regular {
+        e.md.size
+    } else {
+        0
+    };
+    o.hash.clone_from(&hash);
+    ctx.journal(&done_record(e, size, hash));
+    o
+}
+
+/// Resume of a regular file that an interrupted run may have put in place
+/// (`started` without `done`): accepted only if its content matches the
+/// source, never overwritten otherwise. Nothing is journaled on failure, so
+/// the next resume checks it again.
+fn adopt_file(
+    ctx: &Ctx,
+    e: &PlanEntry,
+    mut o: EntryOutcome,
+    d: &fsbridge_core::Metadata,
+) -> EntryOutcome {
+    let algo = ctx.opts.hash;
+    let checked = (|| -> Result<String, FsError> {
+        if d.file_type != FileType::Regular {
+            return Err(FsError::corrupt(format!(
+                "it is a {:?}, not a regular file",
+                d.file_type
+            )));
+        }
+        if d.size != e.md.size {
+            return Err(FsError::corrupt(format!(
+                "{} bytes instead of {}",
+                d.size, e.md.size
+            )));
+        }
+        let sh = hash_source_node(ctx.reader, e.node, e.md.size, algo)?;
+        let mut rd = ctx.writer.open_read(&e.dest)?;
+        let (dh, _) = fsbridge_integrity::hash_reader(algo, &mut rd)
+            .map_err(|x| FsError::io(e.dest.to_string(), x))?;
+        if sh != dh {
+            return Err(FsError::corrupt(format!("source {sh} != destination {dh}")));
+        }
+        Ok(sh)
+    })();
+    match checked {
+        Ok(h) => {
+            ctx.progress
+                .bytes_done
+                .fetch_add(e.md.size, Ordering::Relaxed);
+            finish_adopted(ctx, e, o, Some(h))
+        }
+        Err(FsError::Corrupt(m)) => {
+            o.status = OutcomeStatus::IntegrityFailed;
+            o.error_code = Some("integrity".into());
+            o.error = Some(left_by_interrupted_run(&e.dest, &m));
+            o
+        }
+        Err(err) => fail(o, &err),
+    }
+}
+
 fn run_file_with(ctx: &Ctx, e: &PlanEntry, mut o: EntryOutcome) -> EntryOutcome {
     let key = jkey(&e.dest);
     // Resume: already completed by a previous run?
@@ -1118,6 +1221,14 @@ fn run_file_with(ctx: &Ctx, e: &PlanEntry, mut o: EntryOutcome) -> EntryOutcome 
                     .fetch_add(e.md.size, Ordering::Relaxed);
                 return o;
             }
+        }
+    }
+    // Resume: possibly put in place by an interrupted run?
+    if ctx.resume.pending.contains_key(&key) {
+        match ctx.writer.exists(&e.dest) {
+            Ok(Some(d)) => return adopt_file(ctx, e, o, &d),
+            Ok(None) => {}
+            Err(err) => return fail(o, &err),
         }
     }
     let mut attempt = copy_file(ctx, e, true);
@@ -1139,38 +1250,32 @@ fn run_file_with(ctx: &Ctx, e: &PlanEntry, mut o: EntryOutcome) -> EntryOutcome 
                     o.error = Some(m);
                 }
             }
-            if let Some(j) = ctx.journal {
-                if o.status == OutcomeStatus::Ok {
-                    j.record(&JournalRecord::Done {
-                        dest: e.dest.to_string(),
-                        key,
-                        src_hex: hex(&e.src.to_bytes()),
-                        size: e.md.size,
-                        hash,
-                    });
-                }
+            if o.status == OutcomeStatus::Ok {
+                ctx.journal(&JournalRecord::Done {
+                    dest: e.dest.to_string(),
+                    key,
+                    src_hex: hex(&e.src.to_bytes()),
+                    size: e.md.size,
+                    hash,
+                });
             }
         }
         Err(CopyErr::Failed(err)) => {
-            if let Some(j) = ctx.journal {
-                j.record(&JournalRecord::Failed {
-                    dest: e.dest.to_string(),
-                    key,
-                    code: err.code().into(),
-                    message: err.to_string(),
-                });
-            }
+            ctx.journal(&JournalRecord::Failed {
+                dest: e.dest.to_string(),
+                key,
+                code: err.code().into(),
+                message: err.to_string(),
+            });
             o = fail(o, &err);
         }
         Err(CopyErr::Integrity(m)) => {
-            if let Some(j) = ctx.journal {
-                j.record(&JournalRecord::Failed {
-                    dest: e.dest.to_string(),
-                    key,
-                    code: "integrity".into(),
-                    message: m.clone(),
-                });
-            }
+            ctx.journal(&JournalRecord::Failed {
+                dest: e.dest.to_string(),
+                key,
+                code: "integrity".into(),
+                message: m.clone(),
+            });
             o.status = OutcomeStatus::IntegrityFailed;
             o.error_code = Some("integrity".into());
             o.error = Some(m);
@@ -1181,6 +1286,171 @@ fn run_file_with(ctx: &Ctx, e: &PlanEntry, mut o: EntryOutcome) -> EntryOutcome 
         }
     }
     o
+}
+
+/// Journal `started` before creating a non-file entry; the error to report
+/// if that is impossible (the transfer is then stopped).
+fn started_or_abort(ctx: &Ctx, e: &PlanEntry) -> Result<(), FsError> {
+    match ctx.journal_started(&e.dest) {
+        Ok(()) => Ok(()),
+        Err(CopyErr::Fatal(err, why)) => {
+            ctx.abort(why);
+            Err(err)
+        }
+        Err(CopyErr::Failed(err)) => Err(err),
+        Err(CopyErr::Integrity(m)) => Err(FsError::corrupt(m)),
+    }
+}
+
+fn run_symlink(ctx: &Ctx, e: &PlanEntry) -> EntryOutcome {
+    let mut o = outcome(e, OutcomeStatus::Ok);
+    let t = e.link_target.as_deref().unwrap_or_default();
+    let key = jkey(&e.dest);
+    let existing = match ctx.writer.exists(&e.dest) {
+        Ok(x) => x,
+        Err(err) => return fail(o, &err),
+    };
+    if existing.is_some() {
+        if ctx.resume.done.contains_key(&key) {
+            o.status = OutcomeStatus::AlreadyDone;
+            return o;
+        }
+        if ctx.resume.pending.contains_key(&key) {
+            return match ctx.writer.read_link(&e.dest) {
+                Ok(have) if have == t => finish_adopted(ctx, e, o, None),
+                Ok(_) => {
+                    o.status = OutcomeStatus::IntegrityFailed;
+                    o.error_code = Some("integrity".into());
+                    o.error = Some(left_by_interrupted_run(&e.dest, "different symlink target"));
+                    o
+                }
+                Err(err) => {
+                    o.status = OutcomeStatus::IntegrityFailed;
+                    o.error_code = Some("integrity".into());
+                    o.error = Some(left_by_interrupted_run(&e.dest, &err.to_string()));
+                    o
+                }
+            };
+        }
+    }
+    if let Err(err) = started_or_abort(ctx, e) {
+        return fail(o, &err);
+    }
+    match ctx.writer.symlink(&e.dest, t) {
+        Ok(()) => {
+            if t.first() == Some(&b'/') {
+                o.notes.push(
+                    "absolute symlink target now refers to the host filesystem namespace".into(),
+                );
+            }
+            o.notes.extend(apply_meta(ctx, e));
+            ctx.journal(&done_record(e, 0, None));
+            o
+        }
+        Err(err) => fail(o, &err),
+    }
+}
+
+fn run_special(ctx: &Ctx, e: &PlanEntry) -> EntryOutcome {
+    let mut o = outcome(e, OutcomeStatus::Ok);
+    let key = jkey(&e.dest);
+    let existing = match ctx.writer.exists(&e.dest) {
+        Ok(x) => x,
+        Err(err) => return fail(o, &err),
+    };
+    if let Some(d) = existing {
+        if ctx.resume.done.contains_key(&key) {
+            o.status = OutcomeStatus::AlreadyDone;
+            return o;
+        }
+        if ctx.resume.pending.contains_key(&key) {
+            if d.file_type == e.md.file_type {
+                return finish_adopted(ctx, e, o, None);
+            }
+            o.status = OutcomeStatus::IntegrityFailed;
+            o.error_code = Some("integrity".into());
+            o.error = Some(left_by_interrupted_run(
+                &e.dest,
+                &format!("it is a {:?}", d.file_type),
+            ));
+            return o;
+        }
+    }
+    if let Err(err) = started_or_abort(ctx, e) {
+        return fail(o, &err);
+    }
+    match ctx.writer.create_special(&e.dest, &e.md) {
+        Ok(()) => {
+            o.notes.extend(apply_meta(ctx, e));
+            ctx.journal(&done_record(e, 0, None));
+            o
+        }
+        Err(FsError::Unsupported(m)) => {
+            o.status = OutcomeStatus::Skipped;
+            o.notes.push(m);
+            o
+        }
+        Err(err) => fail(o, &err),
+    }
+}
+
+fn run_hard_link(ctx: &Ctx, plan: &Plan, e: &PlanEntry, of: usize, first_ok: bool) -> EntryOutcome {
+    let mut o = outcome(e, OutcomeStatus::Ok);
+    let key = jkey(&e.dest);
+    let existing = match ctx.writer.exists(&e.dest) {
+        Ok(x) => x,
+        Err(err) => return fail(o, &err),
+    };
+    if let Some(d) = existing {
+        if ctx.resume.done.contains_key(&key) {
+            o.status = OutcomeStatus::AlreadyDone;
+            return o;
+        }
+        if ctx.resume.pending.contains_key(&key) {
+            // The link we made shares the first entry's file; anything else
+            // (e.g. the copy fallback) is checked by content.
+            let same = plan
+                .entry(of)
+                .ok()
+                .and_then(|first| ctx.writer.exists(&first.dest).ok().flatten())
+                .is_some_and(|f| {
+                    f.file_id.is_some() && f.file_id == d.file_id && f.size == e.md.size
+                });
+            if same {
+                ctx.progress
+                    .bytes_done
+                    .fetch_add(e.md.size, Ordering::Relaxed);
+                o.notes.push(
+                    "hard link made by an interrupted run; same file as the first link".into(),
+                );
+                ctx.journal(&done_record(e, e.md.size, None));
+                return o;
+            }
+            return adopt_file(ctx, e, o, &d);
+        }
+    }
+    if !first_ok {
+        o.notes
+            .push("first link was not transferred; copied independently".into());
+        return run_file_with(ctx, e, o);
+    }
+    if let Err(err) = started_or_abort(ctx, e) {
+        return fail(o, &err);
+    }
+    let linked = plan
+        .entry(of)
+        .and_then(|first| ctx.writer.hard_link(&first.dest, &e.dest));
+    match linked {
+        Ok(()) => {
+            ctx.journal(&done_record(e, e.md.size, None));
+            o
+        }
+        Err(err) => {
+            o.notes
+                .push(format!("hard link failed ({err}); copied instead"));
+            run_file_with(ctx, e, o)
+        }
+    }
 }
 
 /// Streams the sidecar manifest (same JSON layout as [`Sidecar`]) without
@@ -1298,6 +1568,17 @@ fn write_sidecar(
         None => "metadata-v1.json".to_string(),
     };
     let path = scdir.join(&fsbridge_core::FsName::new(name).unwrap());
+    if id.is_some() {
+        // The name carries this transfer's unique id: an existing one was
+        // written by an earlier run of this same transfer (interrupted or
+        // partial) and is replaced by the manifest of the full plan.
+        if let Some(m) = writer.exists(&path)? {
+            if m.file_type != FileType::Regular {
+                return Err(FsError::AlreadyExists(path.to_string()));
+            }
+            writer.remove_file(&path)?;
+        }
+    }
     let mut sink = writer.create_file(
         &path,
         &WriteOptions {
@@ -1321,104 +1602,4 @@ fn write_sidecar(
     }
     sink.commit()?;
     Ok(path.to_string())
-}
-
-/// Re-verify a finished transfer from its journal: re-hash source and
-/// destination of every completed file.
-pub fn verify_transfer(
-    reader: &dyn FilesystemReader,
-    writer: &dyn FilesystemWriter,
-    journal: &Journal,
-    records: &[JournalRecord],
-    progress: &Progress,
-) -> Vec<EntryOutcome> {
-    let algo = journal.header.options.hash;
-    let mut out = Vec::new();
-    let state = ResumeState::from_records(records);
-    let mut srcmap = std::collections::HashMap::new();
-    for r in records {
-        if let JournalRecord::Done { key, src_hex, .. } = r {
-            srcmap.insert(key.clone(), src_hex.clone());
-        }
-    }
-    let mut keys: Vec<_> = state.done.keys().collect();
-    keys.sort();
-    for dest in keys {
-        let dest_bytes = fsbridge_metadata::sidecar::unhex(&dest).unwrap_or_default();
-        let dest_path = VPath::parse_bytes(&dest_bytes).unwrap_or_default();
-        if progress.is_cancelled() {
-            break;
-        }
-        let Some((size, jhash)) = state.done.get(&dest) else {
-            continue;
-        };
-        let src = srcmap
-            .get(&dest)
-            .and_then(|h| fsbridge_metadata::sidecar::unhex(h))
-            .unwrap_or_default();
-        let mut o = EntryOutcome {
-            source: String::from_utf8_lossy(&src).into_owned(),
-            destination: dest_path.to_string(),
-            kind: "file".into(),
-            status: OutcomeStatus::Ok,
-            error_code: None,
-            error: None,
-            size: Some(size),
-            hash: jhash.clone(),
-            issues: vec![],
-            notes: vec![],
-        };
-        let r = (|| -> Result<Option<String>, FsError> {
-            let vp = VPath::parse_bytes(&src)?;
-            let node = reader.resolve(&vp, false)?;
-            let md = reader.metadata(node)?;
-            if md.file_type != FileType::Regular {
-                return Ok(None);
-            }
-            let mut h = Hasher::new(algo);
-            let mut buf = vec![0u8; 1 << 20];
-            let mut off = 0;
-            while off < md.size {
-                let k = reader.read_at(node, off, &mut buf)?;
-                if k == 0 {
-                    return Err(FsError::corrupt("short read"));
-                }
-                h.update(&buf[..k]);
-                off += k as u64;
-            }
-            let sh = h.finalize_hex();
-            let mut rd = writer.open_read(&dest_path)?;
-            let (dh, _) = fsbridge_integrity::hash_reader(algo, &mut rd)
-                .map_err(|e| FsError::io(dest_path.to_string(), e))?;
-            if sh != dh {
-                return Err(FsError::corrupt(format!("source {sh} != destination {dh}")));
-            }
-            if let Some(j) = &jhash {
-                if *j != sh {
-                    return Err(FsError::corrupt(format!(
-                        "journal hash {j} != current {sh}"
-                    )));
-                }
-            }
-            Ok(Some(sh))
-        })();
-        match r {
-            Ok(h) => {
-                if h.is_some() {
-                    o.hash = h;
-                }
-            }
-            Err(e) => {
-                o.status = if e.code() == "corrupt" {
-                    OutcomeStatus::IntegrityFailed
-                } else {
-                    OutcomeStatus::Failed
-                };
-                o.error_code = Some(e.code().into());
-                o.error = Some(e.to_string());
-            }
-        }
-        out.push(o);
-    }
-    out
 }

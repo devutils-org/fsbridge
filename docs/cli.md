@@ -75,6 +75,22 @@ fsbridge copy [--metadata strict|compatible|preserve] [--verify fast|verified|st
   `fast copy (...)`.
 - Ctrl-C : annulation propre (fichiers `.part` retirés, journal conservé,
   code 4), reprise par `fsbridge resume <id>`.
+- Arrêt brutal (SIGKILL, plantage) : `fsbridge resume <id>` reprend aussi ;
+  les entrées qui étaient en train d'être mises en place sont revérifiées
+  contre la source (jamais écrasées ; une entrée différente est signalée en
+  échec d'intégrité, à retirer à la main). Une fin de journal déchirée est
+  ignorée (avertissement). Contre une coupure de courant, seul
+  `--verify strict` ordonne journal et renommage sur disque.
+
+## `verify <id>`
+
+Relit le journal en flux, re-hache source et destination de chaque entrée
+terminée (dans l'ordre du journal) et compare au hachage journalisé. Seuls
+les échecs sont affichés, puis `verified N entries: X ok, Y failed`. Les
+entrées commencées mais jamais terminées (transfert interrompu) sont listées
+avec le statut `NotAttempted` (`interrupted`) et donnent le code 1. JSON :
+`{"id", "checked", "ok", "not_verified", "cancelled", "failures": [...]}`.
+Codes : 0, 1 (échecs ou entrées non vérifiées), 3 (intégrité), 4 (Ctrl-C).
 
 ## Codes de sortie
 
