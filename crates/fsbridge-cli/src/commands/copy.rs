@@ -3,7 +3,7 @@ use super::R;
 use crate::exit;
 use crate::output::{human_size, CliError, Out};
 use fsbridge_core::{FilesystemReader, FilesystemWriter, FsName, ReaderExt, VPath};
-use fsbridge_engine::Location;
+use fsbridge_engine::{open_location_with, Location};
 use fsbridge_native::NativeWriter;
 use fsbridge_transfer::journal::{new_id, ResumeState, TransferHeader};
 use fsbridge_transfer::{
@@ -304,6 +304,7 @@ pub fn copy(a: &CopyArgs, out: &Out) -> R {
             created: fsbridge_core::Timestamp::from_system_time(std::time::SystemTime::now())
                 .to_rfc3339(),
             fsbridge_version: env!("CARGO_PKG_VERSION").into(),
+            fat_utc_offset_minutes: super::cli_open_options().fat_utc_offset_minutes,
         })?)
     };
     run_transfer(
@@ -530,6 +531,9 @@ impl FilesystemWriter for DryWriter {
 pub fn resume(id: &str, jobs: Option<usize>, out: &Out) -> R {
     let (journal, records) = Journal::open(id)?;
     let h = journal.header.clone();
+    let Some(open_opts) = super::journaled_open_options(h.fat_utc_offset_minutes, id, out) else {
+        return Ok(exit::USAGE);
+    };
     let state = ResumeState::from_records(&records);
     out.log(
         "info",
@@ -544,7 +548,7 @@ pub fn resume(id: &str, jobs: Option<usize>, out: &Out) -> R {
         opts.workers = j;
     }
     let src_loc = Location::parse(&h.source)?;
-    let (reader, src_path, src_fs) = open_location(&src_loc)?;
+    let (reader, src_path, src_fs) = open_location_with(&src_loc, &open_opts)?;
     let writer = NativeWriter::new(&h.writer_root)?;
     let dest_root = VPath::parse(&h.dest_root)?;
     run_transfer(
@@ -566,7 +570,10 @@ pub fn resume(id: &str, jobs: Option<usize>, out: &Out) -> R {
 pub fn verify(id: &str, out: &Out) -> R {
     let (journal, records) = Journal::open(id)?;
     let h = journal.header.clone();
-    let (reader, _, _) = open_location(&Location::parse(&h.source)?)?;
+    let Some(open_opts) = super::journaled_open_options(h.fat_utc_offset_minutes, id, out) else {
+        return Ok(exit::USAGE);
+    };
+    let (reader, _, _) = open_location_with(&Location::parse(&h.source)?, &open_opts)?;
     let writer = NativeWriter::new(&h.writer_root)?;
     let progress = Progress::default();
     let res =

@@ -72,3 +72,91 @@ fn fat_utc_offset_flag() {
         String::from_utf8_lossy(&o.stdout)
     );
 }
+
+fn fsb(state: &Path, flag: Option<&str>, args: &[&str]) -> std::process::Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_fsbridge"));
+    c.env("FSBRIDGE_STATE_DIR", state).arg("--json");
+    if let Some(f) = flag {
+        c.args(["--fat-utc-offset", f]);
+    }
+    c.args(args).output().unwrap()
+}
+
+fn host_mtime(p: &Path) -> i64 {
+    std::fs::metadata(p)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// The offset a copy was started with is recorded in its journal: `resume`
+/// reuses it (no flag needed) and refuses a conflicting one, so files copied
+/// before and after an interruption are not shifted by different amounts.
+#[test]
+fn fat_utc_offset_is_journaled_for_resume() {
+    let d = tempfile::tempdir().unwrap();
+    let fat = image(d.path(), "fat.img");
+    let state = d.path().join("state");
+    let dst = d.path().join("out");
+    let local = 1_721_049_496; // see fat_utc_offset_flag
+    let src = format!("{}:/PLAIN_README.TXT", fat.display());
+    let o = fsb(
+        &state,
+        Some("+02:00"),
+        &["copy", &src, dst.to_str().unwrap()],
+    );
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let rep: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let id = rep["id"].as_str().unwrap().to_string();
+    let file = dst.join("PLAIN_README.TXT");
+    let file = if file.exists() { file } else { dst.clone() };
+    assert_eq!(host_mtime(&file), local - 7200);
+
+    // Simulate an interruption before anything was done: empty journal,
+    // nothing at the destination.
+    let jdir = state.join("transfers").join(&id);
+    let header: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(jdir.join("header.json")).unwrap()).unwrap();
+    assert_eq!(header["fat_utc_offset_minutes"], 120, "{header}");
+    std::fs::write(jdir.join("journal.jsonl"), b"").unwrap();
+    std::fs::remove_file(&file).unwrap();
+
+    // A conflicting offset is refused (usage error), nothing is written.
+    let o = fsb(&state, Some("+01:00"), &["resume", &id]);
+    assert_eq!(
+        o.status.code(),
+        Some(64),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(String::from_utf8_lossy(&o.stderr).contains("+02:00"));
+    assert!(!file.exists());
+    let o = fsb(&state, Some("+01:00"), &["verify", &id]);
+    assert_eq!(o.status.code(), Some(64));
+
+    // Without the flag, resume uses the journaled offset.
+    let o = fsb(&state, None, &["resume", &id]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(host_mtime(&file), local - 7200);
+    // Repeating the same offset is accepted.
+    let o = fsb(&state, Some("+02:00"), &["verify", &id]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+}

@@ -48,7 +48,8 @@ pub struct Cli {
     /// (`+02:00`, `-05:30`, `0`). FAT stores local time without a zone;
     /// by default it is read as UTC. Also applies to exFAT timestamps that
     /// carry no UTC offset (exFAT stamps with an offset keep their own).
-    /// Pass it again to `resume` and `verify`.
+    /// Recorded in the transfer journal: `resume` and `verify` reuse it and
+    /// refuse a different value.
     #[arg(long, global = true, value_name = "±HH:MM", value_parser = parse_utc_offset, allow_hyphen_values = true)]
     fat_utc_offset: Option<i32>,
     #[command(subcommand)]
@@ -156,6 +157,11 @@ fn parse_utc_offset(s: &str) -> Result<i32, String> {
         Some(b'-') => (-1, &t[1..]),
         _ => return Err(bad()),
     };
+    // Only ASCII is valid below; checking it first also keeps the byte
+    // indexing of `split_at` on char boundaries.
+    if !rest.is_ascii() {
+        return Err(bad());
+    }
     let (h, m) = match rest.split_once(':') {
         Some((h, m)) => (h, m),
         None if rest.len() == 4 => rest.split_at(2),
@@ -190,9 +196,7 @@ fn main() -> ExitCode {
         }
     };
     let out = output::Out::new(cli.json, cli.quiet, cli.log_format == "json");
-    commands::set_open_options(fsbridge_engine::OpenOptions {
-        fat_utc_offset_minutes: cli.fat_utc_offset.unwrap_or(0),
-    });
+    commands::set_fat_utc_offset_arg(cli.fat_utc_offset);
     let code = match commands::run(&cli.cmd, &out) {
         Ok(c) => c,
         Err(e) => {
@@ -220,7 +224,7 @@ mod tests {
         assert_eq!(p("+24:00"), Ok(1440));
         for bad in [
             "", "2", "02:00", "+", "+2:60", "+24:01", "+123", "+1:2:3", "+a:00", "+02:5x", "--1",
-            "+ 2",
+            "+ 2", "+1é1", "-é", "+é:00", "+0é0",
         ] {
             assert!(p(bad).is_err(), "{bad:?} accepted");
         }

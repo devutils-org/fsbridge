@@ -53,7 +53,7 @@ pub const MAX_UTC_OFFSET_MINUTES: i32 = 24 * 60;
 
 impl FatOptions {
     pub fn validate(&self) -> fsbridge_core::Result<()> {
-        if self.utc_offset_minutes.abs() > MAX_UTC_OFFSET_MINUTES {
+        if self.utc_offset_minutes.unsigned_abs() > MAX_UTC_OFFSET_MINUTES.unsigned_abs() {
             return Err(fsbridge_core::FsError::Unsupported(format!(
                 "fat: UTC offset of {} minutes is out of range (at most 24 hours)",
                 self.utc_offset_minutes
@@ -150,5 +150,27 @@ impl ChainCache {
         g.1.push_back(first);
         g.0.insert(first, v.clone());
         Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_offset_bounds() {
+        let v = |m| {
+            FatOptions {
+                utc_offset_minutes: m,
+            }
+            .validate()
+            .is_ok()
+        };
+        assert!(v(0) && v(1440) && v(-1440));
+        // i32::MIN has no positive counterpart: `abs()` would panic (debug)
+        // or stay negative and pass the bound (release).
+        for m in [1441, -1441, i32::MAX, i32::MIN, i32::MIN + 1] {
+            assert!(!v(m), "{m} accepted");
+        }
     }
 }
