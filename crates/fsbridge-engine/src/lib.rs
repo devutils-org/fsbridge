@@ -61,8 +61,15 @@ impl Location {
                 }
             }
         }
+        // Without ':', a regular file is a disk image only if it carries a
+        // partition table or a filesystem signature: `fsbridge stat notes.txt`
+        // must address the host file, not fail as an unknown image.
         if let Some((p, part)) = split_partition(s) {
-            if is_image_like(Path::new(p)) {
+            if is_image_like(Path::new(p))
+                && (part.is_some()
+                    || !is_plain_file(Path::new(p))
+                    || has_volume_signature(Path::new(p)))
+            {
                 return Ok(Some(Location::Image {
                     image: p.into(),
                     partition: part,
@@ -104,6 +111,20 @@ fn split_partition(s: &str) -> Option<(&str, Option<u32>)> {
         }
     }
     Some((s, None))
+}
+
+fn is_plain_file(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file())
+}
+
+fn has_volume_signature(p: &Path) -> bool {
+    let Ok(dev) = open_device(p) else {
+        return false;
+    };
+    match discover(dev.as_ref()) {
+        Ok(t) if t.kind != TableKind::None => true,
+        _ => !probe_all(dev.as_ref()).is_empty(),
+    }
 }
 
 fn is_image_like(p: &Path) -> bool {
@@ -392,8 +413,25 @@ mod tests {
                 path: VPath::parse("/a/b").unwrap()
             }
         );
+        // A plain file without any volume signature is a host file...
         let s = format!("{}", img.display());
+        assert!(!Location::parse(&s).unwrap().is_image());
+        // ...unless explicitly addressed as an image.
+        let s = format!("{}:/", img.display());
         assert!(Location::parse(&s).unwrap().is_image());
+        // A file that carries a filesystem signature is an image.
+        let mut ext = vec![0u8; 2048];
+        ext[1024 + 0x38] = 0x53;
+        ext[1024 + 0x39] = 0xEF;
+        let sig = d.path().join("fs.img");
+        std::fs::write(&sig, &ext).unwrap();
+        let has_sig = has_volume_signature(&sig);
+        assert_eq!(
+            Location::parse(&sig.display().to_string())
+                .unwrap()
+                .is_image(),
+            has_sig
+        );
         assert_eq!(
             Location::parse("./not:an:image").unwrap(),
             Location::Native {

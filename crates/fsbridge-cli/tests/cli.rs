@@ -54,19 +54,23 @@ fn cli_end_to_end() {
         .output()
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    let expected = Command::new("sha256sum")
-        .arg(lab.src.join("text/hello.txt"))
-        .output()
-        .ok()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_string()
+    // Independent oracle: coreutils `sha256sum` (Linux) or `shasum -a 256` (macOS).
+    let f = lab.src.join("text/hello.txt");
+    let expected = [("sha256sum", vec![]), ("shasum", vec!["-a", "256"])]
+        .iter()
+        .find_map(|(cmd, args)| {
+            let o = Command::new(cmd).args(args).arg(&f).output().ok()?;
+            o.status.success().then(|| {
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            })
         });
-    if let Some(e) = expected.filter(|e| !e.is_empty()) {
-        assert_eq!(v["hash"], e);
+    match expected {
+        Some(e) => assert_eq!(v["hash"], e),
+        None => eprintln!("SKIPPED sha256 oracle check: neither sha256sum nor shasum found"),
     }
     // Not found -> runtime error code 10 with JSON error.
     let o = fsb()

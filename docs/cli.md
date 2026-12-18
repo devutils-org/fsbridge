@@ -12,7 +12,10 @@
 | `/un/chemin` | système de fichiers de l'hôte |
 
 Un emplacement n'est une image que si le préfixe existe et est un fichier ou
-un périphérique. `..` est refusé dans les chemins de volume ; les liens
+un périphérique. Sans `:`, un fichier ordinaire n'est traité comme image que
+s'il porte une table de partitions ou une signature de système de fichiers
+(`fsbridge stat notes.txt` vise donc le fichier de l'hôte) ; `fichier:/`
+force l'interprétation comme image. `..` est refusé dans les chemins de volume ; les liens
 symboliques sont résolus dans le volume (borne de 40 liens, `..` borné à la racine).
 
 ## Commandes
