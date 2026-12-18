@@ -338,10 +338,45 @@ fn fsbridge_bin() -> PathBuf {
         .join("debug/fsbridge")
 }
 
+/// First pool where no label configuration was written at the newest txg,
+/// so the import can rewind one txg (OpenZFS `vdev_validate`).
+fn damage_candidate(out: &Path) -> Option<String> {
+    let pools = std::fs::read_to_string(out.join("variants.txt")).ok()?;
+    pools.lines().map(str::to_string).find(|p| {
+        let v: Vec<ZfsInfo> = vdev_files(&out.join(p))
+            .into_iter()
+            .map(|f| zfs::inspect(open_device(&f).unwrap().as_ref()).unwrap())
+            .collect();
+        let newest = v
+            .iter()
+            .filter_map(|i| i.uberblock.as_ref().map(|u| u.txg))
+            .max();
+        v.iter()
+            .filter(|i| i.vdev_tree.is_some())
+            .all(|i| i.config_txg < newest)
+    })
+}
+
 #[test]
 #[ignore = "needs docker (Alpine zfs: ztest + zdb)"]
 fn zfs_labels_match_zdb() {
-    let (_tmp, out) = fixtures();
+    // `ztest` is random: a draw may have no pool suitable for the damage
+    // test below (every pool rewrote a label at its newest txg). Redraw
+    // rather than skip that check; a fixed FSBRIDGE_ZFS_FIXTURES set is
+    // never redrawn.
+    let mut draw = 0;
+    let (_tmp, out, damage_pool) = loop {
+        draw += 1;
+        let (tmp, out) = fixtures();
+        if let Some(p) = damage_candidate(&out) {
+            break (tmp, out, p);
+        }
+        eprintln!("draw {draw}: no pool whose labels predate its newest txg; redrawing");
+        assert!(
+            draw < 5 && std::env::var_os("FSBRIDGE_ZFS_FIXTURES").is_none(),
+            "no pool whose labels predate its newest txg after {draw} draw(s)"
+        );
+    };
     eprintln!(
         "OpenZFS: {}",
         std::fs::read_to_string(out.join("zfs-version.txt"))
@@ -376,20 +411,7 @@ fn zfs_labels_match_zdb() {
             })
             .collect()
     };
-    let pool = pools
-        .iter()
-        .find(|p| {
-            let v = infos(p);
-            let newest = v
-                .iter()
-                .filter_map(|(_, i)| i.uberblock.as_ref().map(|u| u.txg))
-                .max();
-            v.iter()
-                .filter(|(_, i)| i.vdev_tree.is_some())
-                .all(|(_, i)| i.config_txg < newest)
-        })
-        .expect("no pool whose labels predate its newest txg")
-        .clone();
+    let pool = damage_pool;
     let pool = pool.as_str();
     let dmg = tempfile::tempdir().unwrap();
     let mut before = 0;
