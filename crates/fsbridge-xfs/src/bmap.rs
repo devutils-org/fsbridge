@@ -15,8 +15,16 @@ pub const MAX_EXTENTS: u64 = 1 << 22;
 /// Hard cap on BMBT blocks visited for one fork.
 const MAX_BTREE_BLOCKS: usize = 1 << 20;
 
-/// One mapping: `len` blocks at logical block `off` stored at linear data
-/// device block `block`. `unwritten` extents read as zeros.
+/// Address space of the blocks a fork maps: the data device, or the
+/// realtime section (data fork of a realtime file).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Space {
+    Data,
+    Rt,
+}
+
+/// One mapping: `len` blocks at logical block `off` stored at linear block
+/// `block` of the fork's [`Space`]. `unwritten` extents read as zeros.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Extent {
     pub off: u64,
@@ -26,7 +34,7 @@ pub struct Extent {
 }
 
 /// Decode a 16-byte packed `xfs_bmbt_rec`.
-fn decode(sb: &Superblock, rec: &[u8], ino: u64) -> Result<Extent> {
+fn decode(sb: &Superblock, rec: &[u8], ino: u64, space: Space) -> Result<Extent> {
     let l0 = u64_at(rec, 0);
     let l1 = u64_at(rec, 8);
     let unwritten = l0 >> 63 != 0;
@@ -38,9 +46,17 @@ fn decode(sb: &Superblock, rec: &[u8], ino: u64) -> Result<Extent> {
             "xfs: inode {ino}: zero-length extent"
         )));
     }
-    let block = sb.fsb_to_linear(fsb, len).ok_or_else(|| {
+    let block = match space {
+        Space::Data => sb.fsb_to_linear(fsb, len),
+        Space::Rt => sb.rtb_to_linear(fsb, len),
+    }
+    .ok_or_else(|| {
+        let dev = match space {
+            Space::Data => "data device",
+            Space::Rt => "realtime section",
+        };
         FsError::corrupt(format!(
-            "xfs: inode {ino}: extent at fsblock {fsb:#x} (+{len}) outside the data device"
+            "xfs: inode {ino}: extent at block {fsb:#x} (+{len}) outside the {dev}"
         ))
     })?;
     Ok(Extent {
@@ -56,6 +72,7 @@ fn push_records(
     recs: &[u8],
     n: usize,
     ino: u64,
+    space: Space,
     out: &mut Vec<Extent>,
 ) -> Result<()> {
     let need = n
@@ -68,13 +85,19 @@ fn push_records(
         )));
     }
     for r in recs[..need].chunks_exact(16) {
-        out.push(decode(sb, r, ino)?);
+        out.push(decode(sb, r, ino, space)?);
     }
     Ok(())
 }
 
 /// Extents stored directly in the inode fork (`XFS_DINODE_FMT_EXTENTS`).
-pub fn from_fork(sb: &Superblock, fork: &[u8], nextents: u64, ino: u64) -> Result<Vec<Extent>> {
+pub fn from_fork(
+    sb: &Superblock,
+    fork: &[u8],
+    nextents: u64,
+    ino: u64,
+    space: Space,
+) -> Result<Vec<Extent>> {
     let n = usize::try_from(nextents)
         .ok()
         .filter(|&n| n.saturating_mul(16) <= fork.len())
@@ -84,17 +107,21 @@ pub fn from_fork(sb: &Superblock, fork: &[u8], nextents: u64, ino: u64) -> Resul
             ))
         })?;
     let mut out = Vec::with_capacity(n);
-    push_records(sb, fork, n, ino, &mut out)?;
+    push_records(sb, fork, n, ino, space, &mut out)?;
     check_sorted(out, ino)
 }
 
 /// Walk a BMBT whose root (`xfs_bmdr_block`) lives in the inode fork.
-/// `read` returns one filesystem block given its linear block number.
+/// `read` returns one filesystem block given its linear block number. The
+/// BMBT blocks always live on the data device; `space` is that of the
+/// mapped blocks (leaf records).
+#[allow(clippy::too_many_arguments)]
 pub fn from_btree(
     sb: &Superblock,
     root: &[u8],
     nextents: u64,
     ino: u64,
+    space: Space,
     verify_crc: bool,
     read: &mut dyn FnMut(u64) -> Result<Vec<u8>>,
 ) -> Result<Vec<Extent>> {
@@ -125,6 +152,7 @@ pub fn from_btree(
             ptr,
             level - 1,
             ino,
+            space,
             verify_crc,
             read,
             &mut out,
@@ -146,6 +174,7 @@ fn walk(
     fsb: u64,
     level: u16,
     ino: u64,
+    space: Space,
     verify_crc: bool,
     read: &mut dyn FnMut(u64) -> Result<Vec<u8>>,
     out: &mut Vec<Extent>,
@@ -197,7 +226,7 @@ fn walk(
         return Err(bad("too many records".into()));
     }
     if level == 0 {
-        return push_records(sb, &b[hdr..], numrecs, ino, out);
+        return push_records(sb, &b[hdr..], numrecs, ino, space, out);
     }
     if numrecs == 0 {
         return Err(bad("empty interior node".into()));
@@ -205,7 +234,17 @@ fn walk(
     let ptr_base = hdr + maxrecs * 8;
     for i in 0..numrecs {
         let ptr = u64_at(&b, ptr_base + i * 8);
-        walk(sb, ptr, level - 1, ino, verify_crc, read, out, visited)?;
+        walk(
+            sb,
+            ptr,
+            level - 1,
+            ino,
+            space,
+            verify_crc,
+            read,
+            out,
+            visited,
+        )?;
     }
     Ok(())
 }

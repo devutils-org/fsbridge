@@ -232,6 +232,9 @@ pub struct OpenOptions {
     /// a path from the top level (`snaps/daily`, `/` = top level). `None` =
     /// the default subvolume. Refused for non-Btrfs volumes.
     pub btrfs_subvolume: Option<String>,
+    /// Image or device holding the external realtime section of an XFS
+    /// volume (`mount -o rtdev=`). Refused for any other filesystem.
+    pub xfs_rtdev: Option<PathBuf>,
 }
 
 impl OpenOptions {
@@ -318,10 +321,25 @@ pub fn open_volume_with(
             pr.kind.name()
         )));
     }
+    if opts.xfs_rtdev.is_some() && pr.kind != FsKind::Xfs {
+        return Err(FsError::Unsupported(format!(
+            "{}: a realtime device was given but the volume is {}, not XFS",
+            vol_dev.describe(),
+            pr.kind.name()
+        )));
+    }
     let fat_opts = fsbridge_fat::FatOptions {
         utc_offset_minutes: opts.fat_utc_offset_minutes,
     };
     let reader: Arc<dyn FilesystemReader> = match pr.kind {
+        FsKind::Xfs if opts.xfs_rtdev.is_some() => {
+            let rt = opts.xfs_rtdev.as_deref().map(open_device).transpose()?;
+            Arc::new(fsbridge_xfs::XfsFs::open_with_rt(
+                vol_dev.clone(),
+                rt,
+                fsbridge_xfs::XfsOptions::default(),
+            )?)
+        }
         FsKind::Fat12 | FsKind::Fat16 | FsKind::Fat32 => {
             Arc::new(fsbridge_fat::FatFs::open_with(vol_dev.clone(), fat_opts)?)
         }

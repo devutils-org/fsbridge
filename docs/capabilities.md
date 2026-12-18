@@ -38,7 +38,7 @@
 - **btrfs** / file_reading: SINGLE, DUP, RAID1/1C3/1C4, RAID0, RAID10 (multi-device: every member given, or degraded while a complete copy remains); RAID5/6 refused
 - **btrfs** / acl: POSIX ACLs exposed as system.posix_acl_* xattrs (stored by btrfs in the Linux VFS format)
 - **xfs** / directory_listing: all directory formats listed from their data blocks; lookups are linear and exact-match (ascii-ci volumes are not folded)
-- **xfs** / file_reading: files on the realtime device are refused
+- **xfs** / file_reading: files on an external realtime device need its image too (classic, rtgroups and zoned formats); without it they are refused with an explicit error
 - **xfs** / extended_attributes: user/trusted/security namespaces; parent pointers hidden
 - **xfs** / acl: POSIX ACLs exposed as system.posix_acl_* xattrs (Linux VFS format)
 

@@ -39,6 +39,17 @@ fn btrfs_args() -> BtrfsArgs {
     BTRFS_ARGS.get().cloned().unwrap_or_default()
 }
 
+/// `--xfs-rtdev` as given on the command line, set once by `main`.
+static XFS_RTDEV_ARG: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+pub fn set_xfs_rtdev_arg(path: Option<std::path::PathBuf>) {
+    let _ = XFS_RTDEV_ARG.set(path);
+}
+
+fn xfs_rtdev_arg() -> Option<std::path::PathBuf> {
+    XFS_RTDEV_ARG.get().cloned().flatten()
+}
+
 /// [`OpenOptions`] from the command line.
 pub fn cli_open_options() -> OpenOptions {
     let b = btrfs_args();
@@ -46,6 +57,7 @@ pub fn cli_open_options() -> OpenOptions {
         fat_utc_offset_minutes: fat_utc_offset_arg().unwrap_or(0),
         btrfs_devices: b.devices,
         btrfs_subvolume: b.subvolume,
+        xfs_rtdev: xfs_rtdev_arg(),
     }
 }
 
@@ -111,6 +123,8 @@ pub fn journaled_open_options(
         fat_utc_offset_minutes: recorded,
         btrfs_devices: h.btrfs_devices.iter().map(Into::into).collect(),
         btrfs_subvolume: h.btrfs_subvolume.clone(),
+        // Not journaled: must be given again (documented).
+        xfs_rtdev: xfs_rtdev_arg(),
     })
 }
 

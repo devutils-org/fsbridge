@@ -65,6 +65,13 @@ pub struct Cli {
     /// Recorded in the transfer journal like --fat-utc-offset.
     #[arg(long = "btrfs-subvol", global = true, value_name = "ID|PATH")]
     btrfs_subvol: Option<String>,
+    /// Image or device holding the external realtime section of an XFS
+    /// volume (what `mount -o rtdev=` would be given). Without it, files
+    /// stored on the realtime device are refused; every other file reads.
+    /// Refused for a volume that is not XFS. Not recorded in the transfer
+    /// journal: give it again to `resume` / `verify`.
+    #[arg(long, global = true, value_name = "PATH")]
+    xfs_rtdev: Option<std::path::PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -213,6 +220,7 @@ fn main() -> ExitCode {
     let out = output::Out::new(cli.json, cli.quiet, cli.log_format == "json");
     commands::set_fat_utc_offset_arg(cli.fat_utc_offset);
     commands::set_btrfs_args(cli.btrfs_device, cli.btrfs_subvol);
+    commands::set_xfs_rtdev_arg(cli.xfs_rtdev.clone());
     let code = match commands::run(&cli.cmd, &out) {
         Ok(c) => c,
         Err(e) => {

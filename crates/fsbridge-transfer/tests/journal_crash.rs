@@ -33,6 +33,8 @@ fn header(id: &str, dst: &Path, opts: &TransferOptions) -> TransferHeader {
         created: String::new(),
         fsbridge_version: "test".into(),
         fat_utc_offset_minutes: 0,
+        btrfs_devices: Vec::new(),
+        btrfs_subvolume: None,
     }
 }
 

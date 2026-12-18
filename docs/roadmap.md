@@ -18,17 +18,17 @@ Priorités proposées, de la plus utile à la plus lointaine.
    en flux fait (157 MiB et 24 s pour 1 M entrées, contre 1 006 MiB et
    730 s), reprise après arrêt brutal corrigée (SIGKILL testé) ; reste une
    recherche indexée dans le lecteur hôte (chaque `resolve` relit tout le
-   répertoire), une sonde de capacités qui n'écrive pas dans la source, et
-   un essai de coupure de courant réelle (machine virtuelle) pour `strict`.
+   répertoire) et un essai de coupure de courant réelle (machine virtuelle) pour `strict`.
 
 ## Moyen terme
 5. FAT/exFAT : vérifier le repli de casse et le traitement du point et de
    l'espace finals face à Windows (fait face aux pilotes Linux : 1 422
    variantes de casse, 26 recherches de noms à point/espace final).
-6. XFS temps réel. (Btrfs multi-périphériques RAID1/1C3/1C4/RAID0/RAID10,
-   lecture dégradée et choix du sous-volume/instantané : faits ; reste
-   RAID5/6 — reconstruction par parité — et la validation sur des disques
-   réels.)
+6. Btrfs RAID5/6 (reconstruction par parité) et validation sur des disques
+   réels. (Faits : Btrfs multi-périphériques RAID1/1C3/1C4/RAID0/RAID10,
+   lecture dégradée, choix du sous-volume/instantané ; XFS temps réel —
+   classique, groupes temps réel, zoned ; reste `zone_gaps`, non
+   productible sur image fichier.)
 7. Montage macOS (macFUSE/FSKit) testé ; Windows (WinFsp) en lecture seule.
 8. ~~Destinations hôte→hôte : `copy_file_range`/reflink optionnels~~ fait
    (`--fast-copy`, ADR 0011 ; la vérification reste entière). Reste :

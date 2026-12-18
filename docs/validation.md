@@ -16,6 +16,7 @@ utilisé.**
 | `cargo test -p fsbridge-btrfs --test lab_btrfs -- --ignored` | Btrfs : 11 variantes mkfs contre `btrfs restore` et la source | Docker (`--privileged` seulement pour l'image noyau, et seulement si btrfs est déjà chargé) |
 | `cargo test -p fsbridge-btrfs --test lab_btrfs_multidev -- --ignored` | Btrfs multi-périphériques (RAID1, RAID10, RAID0, RAID1C3, SINGLE sur 2, RAID5) et choix du sous-volume contre le montage lecture seule du noyau et `btrfs subvolume list` ; membres absents, copies endommagées ; CLI | Docker `--privileged` (boucles sur images jetables), btrfs déjà chargé dans le noyau |
 | `cargo test -p fsbridge-xfs --test lab_xfs -- --ignored` | XFS : variantes v4/v5 contre `xfs_db rdump`, `xfs_repair -n`, `getfattr` | Docker |
+| `cargo test -p fsbridge-xfs --test lab_xfs_rt -- --ignored` | XFS temps réel : 9 variantes (classique rextsize 1/4/5/256 blocs, v4, groupes temps réel, zoned externe et interne) écrites par le noyau Linux d'un invité QEMU, contre le montage noyau `ro,rtdev=` et `xfs_db -R rdump` ; refus sans l'image temps réel ; mauvaise image, image tronquée ; CLI `--xfs-rtdev` | Docker ; `/dev/kvm` conseillé (repli TCG) |
 | `cargo test -p fsbridge-ntfs --test ntfs_features -- --ignored` | NTFS : LZNT1, creux (plages contre `ntfsinfo`), recherche insensible à la casse contre lowntfs-3g | Docker |
 | `cargo test -p fsbridge-probe --test lab_zfs -- --ignored` | ZFS : étiquettes et uberblocks de 6 pools `ztest` (ashift 9/12/13, miroir, raidz2, dRAID, spares, l2cache) contre `zdb -l -u` et l'uberblock choisi par `zdb -e -u` ; dégâts (uberblock le plus récent, étiquette 0) ; refus de `ls` ; fuzz | Docker |
 | `FSBRIDGE_REFS_IMAGES=$(scripts/fetch-refs-fixtures.sh) cargo test -p fsbridge-probe --test lab_refs -- --ignored` | ReFS : 9 volumes écrits par Windows (corpus forefst, CC BY 4.0) contre leur manifeste ; cohérence en-tête/copie/superbloc/points de contrôle ; fuzz | réseau (2,9 Go, sha256 épinglés), ~3 Go disque |
@@ -58,6 +59,7 @@ xattrs `user.*` (dont 900 octets), un dépôt git à dates fixes.
 | Btrfs | `mkfs.btrfs --rootdir` (11 variantes : sommes xxhash/sha256/blake2, nœuds 4k/64k, zlib/lzo/zstd, DUP, mixte, sous-volumes) | `btrfs restore` ; manifeste de la source ; `btrfs check --readonly` |
 | Btrfs multi-périphériques | `mkfs.btrfs -d raid1/raid10/raid0/raid1c3/single/raid5 -m raid1(c3)` sur 2 à 4 images jetables en boucle, peuplées par le pilote noyau (sous-volumes, sous-volume imbriqué, instantanés ro/rw, compression zstd) | montage noyau `-o ro` (racine et chaque `subvol=`), `btrfs subvolume list -p -u -q` / `-r`, `btrfs check --readonly` |
 | XFS | `mkfs.xfs -p` (v4, v5, blocs 512 o à 64 KiB, répertoires 8k, inodes 2k) + images éditées (journal sale, ACL) | `xfs_db rdump` ; `xfs_repair -n` ; `getfattr` ; source |
+| XFS temps réel | `mkfs.xfs -r rtdev=` puis fichiers écrits par le pilote XFS du noyau (Alpine linux-virt 7.3, `CONFIG_XFS_RT=y`) dans un invité QEMU jetable lancé dans Docker : `chattr +r` (`xfs_io`), répertoire `rtinherit`, creux, préallocation, `O_DIRECT`, 300 îlots (BMBT), 40 MiB sur plusieurs groupes | montage noyau en lecture seule (`rtdev=`) ; `xfs_db -R rdump` ; `xfs_repair -n` ; drapeau temps réel vu par `xfs_io stat` |
 | FAT/exFAT (casse, fuseau) | `mkfs.vfat`/`mkfs.exfat` + noms Unicode (grec, cyrillique, ß/ẞ, ı/İ, pleine chasse, alias 8.3), tables up-case modifiées ; `wide/` : 689 caractères (Latin-1, Latin étendu A, grec, cyrillique complets ; échantillons Latin B/C/D, API, arménien, géorgien, cherokee, symboles K/Å/Ω, chiffres romains, lettres cerclées, pleine chasse, ligatures, glagolitique, copte ; deseret, osage, adlam hors BMP en exFAT) ; `trail/` : noms à point(s) ou espace final écrits octet par octet dans les entrées (aucun outil ne les crée) | pilotes noyau vfat/exfat montés en lecture seule (`time_offset=`), mtools, fsck.exfat |
 | decmpfs (APFS, HFS+) | constructeur synthétique APFS, volumes HFS+ fabriqués à la main ; flux produits par zlib (Python) et lzfse d'Apple | libfsapfs, libfshfs, hfsfuse ; contenu d'origine |
 | ZFS (détection) | `ztest` (OpenZFS 2.4.5 en espace utilisateur, Alpine 3.23) sur fichiers | `zdb -l -u` (étiquettes, anneaux) ; `zdb -e -u` (uberblock retenu par l'import) |
@@ -157,6 +159,17 @@ bon octet avec hachages corrects.
   au noyau sauf 9, voulues — le nom exact listé l'emporte (`foo.` donne
   `foo.`, pas `foo`) et un nom à point final reste accessible à la casse
   près (`DOT.`, `bar.`, `TR..`, `ÉTÉ.`). `fsck.exfat` : volume propre.
+- XFS temps réel : 9 variantes (classique rextsize 1, 4, 5 (blocs 1 KiB),
+  256 ; v4 rextsize 2 ; groupes temps réel 96 × 2048 blocs et 99 × 2000
+  blocs (taille non puissance de 2) ; zoned externe 32 groupes ; zoned
+  interne `rtstart`) × 604 entrées, dont 223 fichiers temps réel (435 en
+  zoned), identiques au montage noyau `ro,rtdev=` (contenu, modes,
+  propriétaires, dates à la ns, xattrs `user.`, liens physiques) et à
+  `xfs_db -R rdump`, 0 écart ; `xfs_repair -n` propre. Sans l'image temps
+  réel : 214 fichiers lus (dont 2 fichiers temps réel vides, qui n'ont aucun
+  bloc), 221 fichiers temps réel refusés explicitement (432 en zoned). Mauvaise image refusée (UUID, absence
+  de super-bloc temps réel, CRC) en format à groupes ; avertissement en format
+  classique. 900 mutations d'inodes temps réel : 0 panique.
 - FAT/exFAT, fuseau : 210 lignes (image, décalage, fichier) identiques au
   noyau avec `time_offset=0/120/-330` (FAT) et `0/120` (exFAT).
 - decmpfs : 20 flux de compresseurs indépendants décodés à l'identique ; APFS

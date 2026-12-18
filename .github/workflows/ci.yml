@@ -67,6 +67,7 @@ jobs:
           - "-p fsbridge-btrfs --test lab_btrfs -- --ignored"
           - "-p fsbridge-btrfs --test lab_btrfs_multidev -- --ignored"
           - "-p fsbridge-xfs --test lab_xfs -- --ignored"
+          - "-p fsbridge-xfs --test lab_xfs_rt -- --ignored"
           - "-p fsbridge-hfsplus -- --include-ignored --skip fold_matches_reference_table"
           - "-p fsbridge-apfs -- --include-ignored"
           - "-p fsbridge-probe --test lab_zfs -- --ignored"
@@ -89,6 +90,12 @@ jobs:
       # throw-away runner explicitly, as lab-foreign does for vfat/exfat.
       - if: contains(matrix.lab, 'lab_btrfs_multidev')
         run: sudo modprobe btrfs && grep -w btrfs /proc/filesystems
+      # The XFS realtime lab boots a QEMU guest inside Docker: give it KVM
+      # (it falls back to slower TCG emulation without it).
+      - if: contains(matrix.lab, 'lab_xfs_rt')
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
       - run: cargo test --release ${{ matrix.lab }}
         # The btrfs kernel cross-check would auto-load the btrfs module on the
         # runner: the lab refuses that by design, so CI skips that step only.

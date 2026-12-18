@@ -1,7 +1,7 @@
 # Référence CLI
 
 `fsbridge [--json] [-q] [--log-format text|json] [--fat-utc-offset ±HH:MM]
-[--btrfs-device CHEMIN]... [--btrfs-subvol ID|CHEMIN] <commande>`
+[--btrfs-device CHEMIN]... [--btrfs-subvol ID|CHEMIN] [--xfs-rtdev CHEMIN] <commande>`
 
 `--fat-utc-offset` : fuseau des dates FAT (et exFAT sans décalage enregistré) ;
 formes acceptées `±HH:MM`, `±HHMM`, `±HH`, `0`, `Z`, `UTC`, au plus ±24:00 ;
@@ -26,6 +26,17 @@ fsbridge subvolumes a.img --btrfs-device b.img
 fsbridge --btrfs-device b.img --btrfs-device c.img --btrfs-device d.img ls -l a.img:/
 fsbridge --btrfs-device b.img --btrfs-subvol snaps/lundi copy a.img:/ ./restaure
 ```
+
+`--xfs-rtdev` : image (ou périphérique, ouvert en lecture seule) du
+périphérique temps réel externe d'un volume XFS, celle qu'on passerait à
+`mount -o rtdev=`. Sans elle, les fichiers stockés sur le périphérique temps
+réel sont refusés avec une erreur explicite (code 10 ; `copy` termine en
+*Partial*, code 1) et tous les autres fichiers se lisent ; `info` le signale
+par un avertissement. Refusée si le volume n'est pas XFS, s'il n'a pas de
+section temps réel externe, ou (format à groupes temps réel) si son
+super-bloc temps réel ne correspond pas au volume (UUID, somme de contrôle).
+Elle n'est **pas** inscrite dans le journal de transfert : la redonner à
+`resume` et `verify`.
 
 ## Emplacements
 

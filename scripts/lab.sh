@@ -29,6 +29,8 @@ if [ $QUICK = 0 ]; then
     step "Btrfs multi-device (RAID1/10/0/1C3, degraded, damaged mirrors) and subvolumes against the kernel (Docker)"
     cargo test -q --release -p fsbridge-btrfs --test lab_btrfs_multidev -- --ignored
     cargo test -q --release -p fsbridge-xfs --test lab_xfs -- --ignored
+    step "XFS realtime device against the Linux kernel driver (QEMU guest in Docker) and xfs_db"
+    cargo test -q --release -p fsbridge-xfs --test lab_xfs_rt -- --ignored
     cargo test -q --release -p fsbridge-hfsplus -- --include-ignored --skip fold_matches_reference_table
     step "host --fast-copy on tmpfs/ext4/Btrfs/XFS images vs coreutils (Docker, --privileged loop)"
     cargo test -q -p fsbridge-cli --test lab_fastcopy -- --ignored --nocapture 2>&1 | sed -n '/^kernel/,$p' # pipefail: a failure stops the lab
