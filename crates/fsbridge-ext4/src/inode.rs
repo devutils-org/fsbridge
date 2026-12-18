@@ -42,7 +42,11 @@ impl Inode {
         let flags = u32_at(b, 0x20);
         let blocks_lo = u64::from(u32_at(b, 0x1C));
         let blocks_hi = u64::from(u16_at(b, 0x74));
-        let mut blocks = if huge_file { blocks_lo | (blocks_hi << 32) } else { blocks_lo };
+        let mut blocks = if huge_file {
+            blocks_lo | (blocks_hi << 32)
+        } else {
+            blocks_lo
+        };
         if huge_file && flags & flags::HUGE_FILE != 0 {
             blocks = blocks.saturating_mul(u64::from(block_size / 512));
         }
@@ -109,7 +113,10 @@ impl Inode {
     }
 
     pub fn device_number(&self) -> Option<u64> {
-        if !matches!(self.file_type(), FileType::BlockDevice | FileType::CharDevice) {
+        if !matches!(
+            self.file_type(),
+            FileType::BlockDevice | FileType::CharDevice
+        ) {
             return None;
         }
         let b = self.i_block();

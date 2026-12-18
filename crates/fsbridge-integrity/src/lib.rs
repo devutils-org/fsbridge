@@ -4,6 +4,8 @@
 //! for interoperability with external tools (`sha256sum`, manifests consumed
 //! by other systems).
 
+#![forbid(unsafe_code)]
+
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
@@ -31,7 +33,9 @@ impl FromStr for HashAlgo {
         match s.to_ascii_lowercase().as_str() {
             "blake3" => Ok(HashAlgo::Blake3),
             "sha256" | "sha-256" => Ok(HashAlgo::Sha256),
-            _ => Err(format!("unknown hash algorithm '{s}' (expected blake3 or sha256)")),
+            _ => Err(format!(
+                "unknown hash algorithm '{s}' (expected blake3 or sha256)"
+            )),
         }
     }
 }

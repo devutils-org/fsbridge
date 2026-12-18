@@ -17,3 +17,6 @@ libc.workspace = true
 [[bin]]
 name = "fsbridge-lab"
 path = "src/main.rs"
+
+[lints]
+workspace = true

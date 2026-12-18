@@ -9,3 +9,6 @@ license.workspace = true
 blake3.workspace = true
 sha2.workspace = true
 serde.workspace = true
+
+[lints]
+workspace = true

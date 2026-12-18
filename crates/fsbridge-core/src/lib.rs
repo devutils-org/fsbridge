@@ -8,13 +8,15 @@
 //!   destination.
 //! * [`VPath`] — a validated, `..`-free virtual path inside a volume.
 
+#![forbid(unsafe_code)]
+
 pub mod caps;
 pub mod error;
 pub mod meta;
 pub mod path;
 pub mod traits;
 
-pub use caps::{CaseSensitivity, Capabilities, NameRules, Support};
+pub use caps::{Capabilities, CaseSensitivity, NameRules, Support};
 pub use error::{FsError, Result};
 pub use meta::{DirEntry, FileType, FsName, Metadata, Timestamp, Xattr};
 pub use path::VPath;

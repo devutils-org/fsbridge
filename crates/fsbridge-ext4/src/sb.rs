@@ -78,19 +78,31 @@ impl Superblock {
         }
         let log = u32_at(b, 0x18);
         if log > 6 {
-            return Err(FsError::corrupt(format!("ext4: invalid s_log_block_size {log}")));
+            return Err(FsError::corrupt(format!(
+                "ext4: invalid s_log_block_size {log}"
+            )));
         }
         let block_size = 1024u32 << log;
         let incompat_f = u32_at(b, 0x60);
         let bit64 = incompat_f & incompat::BIT64 != 0;
         let blocks_count = u64::from(u32_at(b, 0x4))
-            | if bit64 { u64::from(u32_at(b, 0x150)) << 32 } else { 0 };
+            | if bit64 {
+                u64::from(u32_at(b, 0x150)) << 32
+            } else {
+                0
+            };
         let free_blocks = u64::from(u32_at(b, 0xC))
-            | if bit64 { u64::from(u32_at(b, 0x158)) << 32 } else { 0 };
+            | if bit64 {
+                u64::from(u32_at(b, 0x158)) << 32
+            } else {
+                0
+            };
         let rev_level = u32_at(b, 0x4C);
         let inode_size = if rev_level == 0 { 128 } else { u16_at(b, 0x58) };
         if inode_size < 128 || !inode_size.is_power_of_two() || u32::from(inode_size) > block_size {
-            return Err(FsError::corrupt(format!("ext4: invalid inode size {inode_size}")));
+            return Err(FsError::corrupt(format!(
+                "ext4: invalid inode size {inode_size}"
+            )));
         }
         let desc_size = if bit64 {
             let d = u16_at(b, 0xFE);
@@ -159,7 +171,8 @@ impl Superblock {
         self.has_ro(ro_compat::METADATA_CSUM)
     }
     pub fn group_count(&self) -> u64 {
-        (self.blocks_count - u64::from(self.first_data_block)).div_ceil(u64::from(self.blocks_per_group))
+        (self.blocks_count - u64::from(self.first_data_block))
+            .div_ceil(u64::from(self.blocks_per_group))
     }
 
     /// Does group `g` carry a superblock backup (sparse_super rule)?

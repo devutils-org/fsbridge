@@ -37,15 +37,25 @@ fn find_sidecar(dir: &Path) -> Result<PathBuf, CliError> {
         .map_err(|e| format!("{}: {e}", d.display()))?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("metadata-v1") && n.ends_with(".json")))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("metadata-v1") && n.ends_with(".json"))
+        })
         .collect();
     c.sort();
-    c.pop().ok_or_else(|| format!("no sidecar in {}", d.display()).into())
+    c.pop()
+        .ok_or_else(|| format!("no sidecar in {}", d.display()).into())
 }
 
 pub fn restore(a: &RestoreArgs, out: &Out) -> R {
     let dir = PathBuf::from(&a.directory);
-    let sc_path = a.sidecar.as_ref().map(PathBuf::from).map(Ok).unwrap_or_else(|| find_sidecar(&dir))?;
+    let sc_path = a
+        .sidecar
+        .as_ref()
+        .map(PathBuf::from)
+        .map(Ok)
+        .unwrap_or_else(|| find_sidecar(&dir))?;
     let data = std::fs::read(&sc_path)?;
     let sc = Sidecar::parse(&data)?;
     let writer = NativeWriter::new(&dir)?;
@@ -53,7 +63,12 @@ pub fn restore(a: &RestoreArgs, out: &Out) -> R {
     let mut actions = Vec::new();
     let mut failures = 0;
     // Source root = shortest source path in the sidecar.
-    let root_src = sc.entries.iter().filter_map(|e| unhex(&e.source_path_hex)).min_by_key(|p| p.len()).unwrap_or_default();
+    let root_src = sc
+        .entries
+        .iter()
+        .filter_map(|e| unhex(&e.source_path_hex))
+        .min_by_key(|p| p.len())
+        .unwrap_or_default();
     let rel_original = |hexp: &str| -> Option<VPath> {
         let full = unhex(hexp)?;
         let r = VPath::parse_bytes(&full).ok()?;
@@ -64,20 +79,32 @@ pub fn restore(a: &RestoreArgs, out: &Out) -> R {
     let mut current: Vec<(VPath, Option<VPath>)> = sc
         .entries
         .iter()
-        .map(|e| (VPath::parse(&e.dest_path).unwrap_or_default(), rel_original(&e.source_path_hex)))
+        .map(|e| {
+            (
+                VPath::parse(&e.dest_path).unwrap_or_default(),
+                rel_original(&e.source_path_hex),
+            )
+        })
         .collect();
     if a.names {
         let mut order: Vec<usize> = (0..current.len()).collect();
         order.sort_by_key(|&i| std::cmp::Reverse(current[i].0.depth()));
         for i in order {
             let (cur, orig) = current[i].clone();
-            let (Some(orig), Some(cn)) = (orig, cur.file_name().cloned()) else { continue };
-            let Some(on) = orig.file_name().cloned() else { continue };
+            let (Some(orig), Some(cn)) = (orig, cur.file_name().cloned()) else {
+                continue;
+            };
+            let Some(on) = orig.file_name().cloned() else {
+                continue;
+            };
             if on == cn || sc.entries[i].not_created {
                 continue;
             }
             if !names::validate(&on, &caps.names).is_empty() {
-                actions.push(format!("keep {cur}: original name {:?} still not representable here", on.to_string_lossy()));
+                actions.push(format!(
+                    "keep {cur}: original name {:?} still not representable here",
+                    on.to_string_lossy()
+                ));
                 continue;
             }
             let parent = cur.parent().unwrap_or_default();
@@ -165,7 +192,15 @@ pub fn restore(a: &RestoreArgs, out: &Out) -> R {
         for l in &actions {
             out.line(l);
         }
-        out.line(format!("{} action(s), {failures} failure(s){}", actions.len(), if a.dry_run { " (dry-run)" } else { "" }));
+        out.line(format!(
+            "{} action(s), {failures} failure(s){}",
+            actions.len(),
+            if a.dry_run { " (dry-run)" } else { "" }
+        ));
     }
-    Ok(if failures == 0 { exit::OK } else { exit::PARTIAL })
+    Ok(if failures == 0 {
+        exit::OK
+    } else {
+        exit::PARTIAL
+    })
 }

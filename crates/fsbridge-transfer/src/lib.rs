@@ -14,18 +14,30 @@
 //! * memory is bounded by `workers × chunk_size × 3`;
 //! * every failure is attributed to a path in the report.
 
+#![forbid(unsafe_code)]
+
+mod exec;
 pub mod journal;
 pub mod plan;
 pub mod progress;
-pub mod report;
-mod exec;
 mod rate;
+pub mod report;
 
 pub use exec::{execute, verify_transfer, Labels};
 
 /// Convenience constructor for [`Labels`].
-pub fn exec_labels(source: &str, destination: &str, source_fs: &str, destination_fs: &str) -> Labels {
-    Labels { source: source.into(), destination: destination.into(), source_fs: source_fs.into(), destination_fs: destination_fs.into() }
+pub fn exec_labels(
+    source: &str,
+    destination: &str,
+    source_fs: &str,
+    destination_fs: &str,
+) -> Labels {
+    Labels {
+        source: source.into(),
+        destination: destination.into(),
+        source_fs: source_fs.into(),
+        destination_fs: destination_fs.into(),
+    }
 }
 pub use journal::{state_dir, Journal, JournalRecord};
 pub use plan::{build_plan, Action, Plan, PlanEntry};

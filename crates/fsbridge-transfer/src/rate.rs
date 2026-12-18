@@ -25,7 +25,11 @@ impl RateLimiter {
             s.0 = (s.0 + elapsed * self.rate).min(self.rate / 4.0);
             s.1 = now;
             s.0 -= n as f64;
-            if s.0 < 0.0 { Some(Duration::from_secs_f64(-s.0 / self.rate)) } else { None }
+            if s.0 < 0.0 {
+                Some(Duration::from_secs_f64(-s.0 / self.rate))
+            } else {
+                None
+            }
         };
         if let Some(w) = wait {
             std::thread::sleep(w);

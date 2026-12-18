@@ -5,6 +5,8 @@
 //! sanity-check a few geometry values (to avoid misidentifying e.g. a random
 //! sector ending in 0x55AA as FAT).
 
+#![forbid(unsafe_code)]
+
 use fsbridge_block::{BlockDevice, BlockDeviceExt};
 use serde::Serialize;
 
@@ -116,7 +118,13 @@ pub fn probe_all(dev: &dyn BlockDevice) -> Vec<ProbeResult> {
     let mut out = Vec::new();
     let s0 = rd(dev, 0, 512);
     if let Some(b) = &s0 {
-        for f in [probe_ntfs, probe_exfat, probe_refs, probe_bitlocker, probe_fat] {
+        for f in [
+            probe_ntfs,
+            probe_exfat,
+            probe_refs,
+            probe_bitlocker,
+            probe_fat,
+        ] {
             if let Some(r) = f(b) {
                 out.push(r);
             }
@@ -125,7 +133,11 @@ pub fn probe_all(dev: &dyn BlockDevice) -> Vec<ProbeResult> {
             out.push(simple(FsKind::Luks, cstr(&b[168..208]), None));
         }
         if &b[0..4] == b"XFSB" {
-            out.push(simple(FsKind::Xfs, Some(uuid_string(&b[32..48])), cstr(&b[108..120])));
+            out.push(simple(
+                FsKind::Xfs,
+                Some(uuid_string(&b[32..48])),
+                cstr(&b[108..120]),
+            ));
         }
         if &b[0..4] == b"hsqs" {
             out.push(simple(FsKind::Squashfs, None, None));
@@ -223,7 +235,11 @@ fn probe_ntfs(b: &[u8]) -> Option<ProbeResult> {
     if &b[3..11] != b"NTFS    " {
         return None;
     }
-    Some(simple(FsKind::Ntfs, Some(format!("{:016X}", le64(b, 0x48))), None))
+    Some(simple(
+        FsKind::Ntfs,
+        Some(format!("{:016X}", le64(b, 0x48))),
+        None,
+    ))
 }
 
 fn probe_exfat(b: &[u8]) -> Option<ProbeResult> {

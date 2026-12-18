@@ -24,11 +24,15 @@ pub mod exit {
 }
 
 #[derive(Parser)]
-#[command(name = "fsbridge", version, about = "Read any supported filesystem. Transfer anywhere. Preserve what matters.",
+#[command(
+    name = "fsbridge",
+    version,
+    about = "Read any supported filesystem. Transfer anywhere. Preserve what matters.",
     long_about = "FSBridge reads foreign filesystems (ext2/3/4 today) from disk images and devices, \
 without mounting them, and transfers their content to the host filesystem with integrity \
 verification and explicit metadata translation.\n\nLocations: `disk.img:/path`, `disk.img@2:/path` \
-(partition 2), `/dev/sdb1:/path`, or a plain host path.")]
+(partition 2), `/dev/sdb1:/path`, or a plain host path."
+)]
 pub struct Cli {
     /// Machine-readable JSON output on stdout.
     #[arg(long, global = true)]
@@ -117,7 +121,14 @@ fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(e) => {
-            let code = if matches!(e.kind(), clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion) { 0 } else { exit::USAGE };
+            let code = if matches!(
+                e.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) {
+                0
+            } else {
+                exit::USAGE
+            };
             let _ = e.print();
             return ExitCode::from(code);
         }

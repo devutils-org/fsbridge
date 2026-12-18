@@ -50,7 +50,15 @@ pub fn walk_extents(
 ) -> Result<Vec<Extent>> {
     let mut out = Vec::new();
     let mut visited = 0usize;
-    walk_node(root, None, blocks_count, max_logical, read_block, &mut out, &mut visited)?;
+    walk_node(
+        root,
+        None,
+        blocks_count,
+        max_logical,
+        read_block,
+        &mut out,
+        &mut visited,
+    )?;
     out.sort_by_key(|e| e.logical);
     // Overlapping extents would make reads ambiguous.
     for w in out.windows(2) {
@@ -103,17 +111,32 @@ fn walk_node(
                 // Beyond EOF (e.g. fallocate KEEP_SIZE); irrelevant for reads.
                 continue;
             }
-            out.push(Extent { logical, len, phys, uninit });
+            out.push(Extent {
+                logical,
+                len,
+                phys,
+                uninit,
+            });
             if out.len() > 50_000_000 {
                 return Err(FsError::corrupt("ext4: too many extents"));
             }
         } else {
             let leaf = (u64::from(u16_at(e, 8)) << 32) | u64::from(u32_at(e, 4));
             if leaf == 0 || leaf >= blocks_count {
-                return Err(FsError::corrupt("ext4: extent index points outside the volume"));
+                return Err(FsError::corrupt(
+                    "ext4: extent index points outside the volume",
+                ));
             }
             let child = read_block(leaf)?;
-            walk_node(&child, Some(h.depth - 1), blocks_count, max_logical, read_block, out, visited)?;
+            walk_node(
+                &child,
+                Some(h.depth - 1),
+                blocks_count,
+                max_logical,
+                read_block,
+                out,
+                visited,
+            )?;
         }
     }
     Ok(())
@@ -134,7 +157,9 @@ pub fn walk_blockmap(
             return Ok(());
         }
         if phys >= blocks_count {
-            return Err(FsError::corrupt("ext4: block map points outside the volume"));
+            return Err(FsError::corrupt(
+                "ext4: block map points outside the volume",
+            ));
         }
         if let Some(last) = out.last_mut() {
             if last.logical + last.len == logical && last.phys + last.len == phys {
@@ -142,20 +167,39 @@ pub fn walk_blockmap(
                 return Ok(());
             }
         }
-        out.push(Extent { logical, len: 1, phys, uninit: false });
+        out.push(Extent {
+            logical,
+            len: 1,
+            phys,
+            uninit: false,
+        });
         Ok(())
     };
     for i in 0..12u64 {
         push(&mut out, i, u64::from(u32_at(i_block, i as usize * 4)))?;
     }
     // Recursive indirect levels: (pointer slot, depth, first logical).
-    let levels = [(12usize, 1u32, 12u64), (13, 2, 12 + per), (14, 3, 12 + per + per * per)];
+    let levels = [
+        (12usize, 1u32, 12u64),
+        (13, 2, 12 + per),
+        (14, 3, 12 + per + per * per),
+    ];
     for (slot, depth, first) in levels {
         if first >= nblocks {
             break;
         }
         let ptr = u64::from(u32_at(i_block, slot * 4));
-        indirect(ptr, depth, first, per, nblocks, blocks_count, read_block, &mut out, &mut push)?;
+        indirect(
+            ptr,
+            depth,
+            first,
+            per,
+            nblocks,
+            blocks_count,
+            read_block,
+            &mut out,
+            &mut push,
+        )?;
     }
     Ok(out)
 }
@@ -189,7 +233,17 @@ fn indirect(
         if depth == 1 {
             push(out, logical, p)?;
         } else {
-            indirect(p, depth - 1, logical, per, nblocks, blocks_count, read_block, out, push)?;
+            indirect(
+                p,
+                depth - 1,
+                logical,
+                per,
+                nblocks,
+                blocks_count,
+                read_block,
+                out,
+                push,
+            )?;
         }
     }
     Ok(())

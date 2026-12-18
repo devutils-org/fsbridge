@@ -71,17 +71,24 @@ fn parse_header(dev: &dyn BlockDevice, lba: u64, ss: u64) -> Result<Option<Heade
     }
     let hsize = le32(&b, 12) as usize;
     if !(92..=b.len()).contains(&hsize) {
-        return Err(PartitionError::Corrupt(format!("GPT header size {hsize} invalid")));
+        return Err(PartitionError::Corrupt(format!(
+            "GPT header size {hsize} invalid"
+        )));
     }
     let stored = le32(&b, 16);
     let mut h = b[..hsize].to_vec();
     h[16..20].fill(0);
     if crc32fast::hash(&h) != stored {
-        return Err(PartitionError::Corrupt(format!("GPT header CRC mismatch at LBA {lba}")));
+        return Err(PartitionError::Corrupt(format!(
+            "GPT header CRC mismatch at LBA {lba}"
+        )));
     }
     let num_entries = le32(&b, 80);
     let entry_size = le32(&b, 84);
-    if num_entries > MAX_ENTRIES || !(128..=4096).contains(&entry_size) || entry_size % 8 != 0 {
+    if num_entries > MAX_ENTRIES
+        || !(128..=4096).contains(&entry_size)
+        || !entry_size.is_multiple_of(8)
+    {
         return Err(PartitionError::Corrupt(format!(
             "GPT entry geometry invalid ({num_entries} x {entry_size})"
         )));
@@ -108,7 +115,9 @@ fn read_entries(dev: &dyn BlockDevice, h: &Header, ss: u64) -> Result<Vec<u8>> {
         .ok_or_else(|| PartitionError::Corrupt("GPT entry array out of bounds".into()))?;
     let data = dev.read_vec(off, len as usize)?;
     if crc32fast::hash(&data) != h.entries_crc {
-        return Err(PartitionError::Corrupt("GPT entry array CRC mismatch".into()));
+        return Err(PartitionError::Corrupt(
+            "GPT entry array CRC mismatch".into(),
+        ));
     }
     Ok(data)
 }
@@ -156,7 +165,10 @@ pub fn parse(dev: &dyn BlockDevice, ss: u32) -> Result<Option<PartitionTable>> {
             continue;
         }
         if first < header.first_usable || last > header.last_usable {
-            warnings.push(format!("partition {} lies outside the usable LBA range", i + 1));
+            warnings.push(format!(
+                "partition {} lies outside the usable LBA range",
+                i + 1
+            ));
         }
         let start = first.checked_mul(ssz);
         let size = (last - first + 1).checked_mul(ssz);
@@ -172,7 +184,9 @@ pub fn parse(dev: &dyn BlockDevice, ss: u32) -> Result<Option<PartitionTable>> {
             size = dev.size() - start;
         }
         let name_units: Vec<u16> = e[56..128]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|&c| c != 0)
             .collect();

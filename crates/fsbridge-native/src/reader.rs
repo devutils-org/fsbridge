@@ -34,7 +34,9 @@ impl NativeReader {
 
     fn path(&self, n: NodeId) -> Result<PathBuf> {
         let g = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
-        g.0.get(n as usize).cloned().ok_or_else(|| FsError::NotFound(format!("node {n}")))
+        g.0.get(n as usize)
+            .cloned()
+            .ok_or_else(|| FsError::NotFound(format!("node {n}")))
     }
 
     fn intern(&self, p: PathBuf) -> NodeId {
@@ -64,7 +66,10 @@ impl NativeReader {
 
     /// Drop the cached handle for `n` (called by the transfer engine once a file is done).
     pub fn release(&self, n: NodeId) {
-        self.files.lock().unwrap_or_else(|e| e.into_inner()).remove(&n);
+        self.files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&n);
     }
 }
 
@@ -88,7 +93,11 @@ impl FilesystemReader for NativeReader {
         let mut c = crate::probe::probe_capabilities(&self.root);
         c.backend = "native reader".into();
         c.write = Support::NotApplicable;
-        c.names = if cfg!(windows) { NameRules::windows() } else { c.names };
+        c.names = if cfg!(windows) {
+            NameRules::windows()
+        } else {
+            c.names
+        };
         c
     }
 
@@ -120,7 +129,11 @@ impl FilesystemReader for NativeReader {
                     fsbridge_core::FileType::Unknown
                 }
             });
-            out.push(DirEntry { name, node: self.intern(e.path()), file_type: ft });
+            out.push(DirEntry {
+                name,
+                node: self.intern(e.path()),
+                file_type: ft,
+            });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)

@@ -64,7 +64,15 @@ pub trait ReaderExt: FilesystemReader {
     /// followed only if `follow_final`.
     fn resolve(&self, path: &VPath, follow_final: bool) -> Result<NodeId> {
         let mut budget = MAX_SYMLINKS;
-        resolve_from(self, self.root(), Vec::new(), path.components().to_vec(), follow_final, &mut budget, path)
+        resolve_from(
+            self,
+            self.root(),
+            Vec::new(),
+            path.components().to_vec(),
+            follow_final,
+            &mut budget,
+            path,
+        )
     }
 
     fn stat_path(&self, path: &VPath, follow: bool) -> Result<Metadata> {
@@ -142,10 +150,8 @@ fn resolve_from<R: FilesystemReader + ?Sized>(
                 stack.clear();
                 cur = root;
             }
-            let mut new_q: std::collections::VecDeque<Vec<u8>> = target
-                .split(|&b| b == b'/')
-                .map(|s| s.to_vec())
-                .collect();
+            let mut new_q: std::collections::VecDeque<Vec<u8>> =
+                target.split(|&b| b == b'/').map(|s| s.to_vec()).collect();
             new_q.extend(queue.drain(..));
             queue = new_q;
             continue;
@@ -203,7 +209,8 @@ pub trait FilesystemWriter: Send + Sync {
     fn symlink(&self, path: &VPath, target: &[u8]) -> Result<()>;
     fn hard_link(&self, existing: &VPath, new: &VPath) -> Result<()>;
     /// Apply metadata; returns human-readable notes for anything not applied.
-    fn apply_metadata(&self, path: &VPath, md: &Metadata, apply_owner: bool) -> Result<Vec<String>>;
+    fn apply_metadata(&self, path: &VPath, md: &Metadata, apply_owner: bool)
+        -> Result<Vec<String>>;
     fn set_xattr(&self, path: &VPath, x: &Xattr) -> Result<()>;
     /// Read an existing file's content back (verification).
     fn open_read(&self, path: &VPath) -> Result<Box<dyn std::io::Read + Send>>;

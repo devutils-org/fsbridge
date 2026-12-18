@@ -38,3 +38,7 @@ libc = "0.2"
 debug = 1
 lto = "thin"
 codegen-units = 4
+
+[workspace.lints.clippy]
+type_complexity = "allow"
+chunks_exact_with_const_size = "allow"

@@ -29,9 +29,9 @@ impl std::fmt::Display for NameProblem {
 }
 
 const RESERVED: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM¹", "COM²", "COM³", "LPT¹",
-    "LPT²", "LPT³", "CONIN$", "CONOUT$",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM¹", "COM²",
+    "COM³", "LPT¹", "LPT²", "LPT³", "CONIN$", "CONOUT$",
 ];
 
 fn is_reserved(s: &str) -> bool {
@@ -147,22 +147,28 @@ pub fn translate(name: &FsName, rules: &NameRules) -> Option<FsName> {
         t = format!("{base}_{ext}");
     }
     // 4. trailing dot / space
-    if rules.no_trailing_dot_space {
-        while t.ends_with('.') || t.ends_with(' ') {
-            let c = t.pop().unwrap();
-            t.push(if c == '.' { '\u{FF0E}' } else { '\u{2420}' });
-            break;
-        }
+    if rules.no_trailing_dot_space && (t.ends_with('.') || t.ends_with(' ')) {
+        let c = t.pop().unwrap();
+        t.push(if c == '.' { '\u{FF0E}' } else { '\u{2420}' });
     }
     // 5. length: keep extension, add a short hash for uniqueness.
     if name_len(&t, rules.encoding) > rules.max_name_len {
         let h = blake3::hash(name.as_bytes()).to_hex();
         let suffix = format!("~{}", &h[..8]);
-        let ext = t.rfind('.').map(|i| t[i..].to_string()).filter(|e| e.chars().count() <= 16).unwrap_or_default();
-        let budget = rules.max_name_len.saturating_sub(name_len(&suffix, rules.encoding) + name_len(&ext, rules.encoding));
+        let ext = t
+            .rfind('.')
+            .map(|i| t[i..].to_string())
+            .filter(|e| e.chars().count() <= 16)
+            .unwrap_or_default();
+        let budget = rules
+            .max_name_len
+            .saturating_sub(name_len(&suffix, rules.encoding) + name_len(&ext, rules.encoding));
         let mut base = String::new();
         for c in t[..t.len() - ext.len()].chars() {
-            if name_len(&base, rules.encoding) + name_len(c.encode_utf8(&mut [0; 4]), rules.encoding) > budget {
+            if name_len(&base, rules.encoding)
+                + name_len(c.encode_utf8(&mut [0; 4]), rules.encoding)
+                > budget
+            {
                 break;
             }
             base.push(c);
@@ -220,11 +226,23 @@ mod tests {
     fn windows_rules() {
         let w = NameRules::windows();
         assert!(validate(&n("ok.txt"), &w).is_empty());
-        assert_eq!(validate(&n("a:b"), &w), vec![NameProblem::ForbiddenChar(':')]);
+        assert_eq!(
+            validate(&n("a:b"), &w),
+            vec![NameProblem::ForbiddenChar(':')]
+        );
         assert_eq!(validate(&n("con.txt"), &w), vec![NameProblem::ReservedName]);
-        assert_eq!(validate(&n("dot."), &w), vec![NameProblem::TrailingDotOrSpace]);
-        assert_eq!(translate(&n("a:b?"), &w).unwrap().to_str().unwrap(), "a\u{FF1A}b\u{FF1F}");
-        assert_eq!(translate(&n("CON.txt"), &w).unwrap().to_str().unwrap(), "CON_.txt");
+        assert_eq!(
+            validate(&n("dot."), &w),
+            vec![NameProblem::TrailingDotOrSpace]
+        );
+        assert_eq!(
+            translate(&n("a:b?"), &w).unwrap().to_str().unwrap(),
+            "a\u{FF1A}b\u{FF1F}"
+        );
+        assert_eq!(
+            translate(&n("CON.txt"), &w).unwrap().to_str().unwrap(),
+            "CON_.txt"
+        );
         let bad = FsName::new(vec![b'a', 0xFF]).unwrap();
         assert_eq!(translate(&bad, &w).unwrap().to_str().unwrap(), "a%FF");
     }
@@ -232,11 +250,20 @@ mod tests {
     #[test]
     fn keys() {
         let w = NameRules::windows();
-        assert_eq!(collision_key(&n("README"), &w), collision_key(&n("readme"), &w));
+        assert_eq!(
+            collision_key(&n("README"), &w),
+            collision_key(&n("readme"), &w)
+        );
         let m = NameRules::macos_apfs();
-        assert_eq!(collision_key(&n("caf\u{e9}"), &m), collision_key(&n("cafe\u{301}"), &m));
+        assert_eq!(
+            collision_key(&n("caf\u{e9}"), &m),
+            collision_key(&n("cafe\u{301}"), &m)
+        );
         let p = NameRules::posix();
-        assert_ne!(collision_key(&n("caf\u{e9}"), &p), collision_key(&n("cafe\u{301}"), &p));
+        assert_ne!(
+            collision_key(&n("caf\u{e9}"), &p),
+            collision_key(&n("cafe\u{301}"), &p)
+        );
     }
 
     proptest! {

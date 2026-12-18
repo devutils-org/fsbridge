@@ -8,8 +8,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 pub fn have_e2fsprogs() -> bool {
-    std::process::Command::new("mke2fs").arg("-V").output().is_ok()
-        && std::process::Command::new("debugfs").arg("-V").output().is_ok()
+    std::process::Command::new("mke2fs")
+        .arg("-V")
+        .output()
+        .is_ok()
+        && std::process::Command::new("debugfs")
+            .arg("-V")
+            .output()
+            .is_ok()
 }
 
 /// Walk a FilesystemReader into a manifest comparable with the std::fs one.
@@ -47,7 +53,8 @@ pub fn manifest_of_reader(r: &dyn FilesystemReader, skip_root: &[&[u8]]) -> Mani
                 }
                 h.finalize().to_hex().to_string()
             });
-            let link_target = (md.file_type == FileType::Symlink).then(|| path_key(&r.read_link(e.node).unwrap()));
+            let link_target = (md.file_type == FileType::Symlink)
+                .then(|| path_key(&r.read_link(e.node).unwrap()));
             let xattrs: BTreeMap<String, String> = r
                 .xattrs(e.node)
                 .unwrap()
@@ -56,7 +63,10 @@ pub fn manifest_of_reader(r: &dyn FilesystemReader, skip_root: &[&[u8]]) -> Mani
                 .map(|x| (x.name, x.value.iter().map(|b| format!("{b:02x}")).collect()))
                 .collect();
             if md.file_type == FileType::Regular && md.nlink.unwrap_or(1) > 1 {
-                groups.entry(md.file_id.unwrap()).or_default().push(key.clone());
+                groups
+                    .entry(md.file_id.unwrap())
+                    .or_default()
+                    .push(key.clone());
             }
             m.entries.insert(
                 key,
@@ -98,19 +108,27 @@ pub struct Lab {
 pub fn lab(many: u32, big_mib: u32) -> Lab {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("src");
-    let p = fsbridge_testkit::dataset::Profile { many_files: many, big_file_mib: big_mib, ..Default::default() };
+    let p = fsbridge_testkit::dataset::Profile {
+        many_files: many,
+        big_file_mib: big_mib,
+        ..Default::default()
+    };
     fsbridge_testkit::dataset::generate(&src, &p).unwrap();
     let reference = fsbridge_testkit::manifest::of_dir(&src).unwrap();
-    Lab { dir, src, reference }
+    Lab {
+        dir,
+        src,
+        reference,
+    }
 }
 
 /// Patches applied with `debugfs -w` (image only) to exercise decoding of
 /// nanoseconds, post-2038 and pre-1970 dates and foreign ownership.
 pub const PATCHES: &[(&str, &str, &str)] = &[
-    ("/times/ns.txt", "mtime_extra", "493827156"),        // 123456789 ns
+    ("/times/ns.txt", "mtime_extra", "493827156"), // 123456789 ns
     ("/times/y2040.txt", "mtime", "0x83AA7E80"),
-    ("/times/y2040.txt", "mtime_extra", "3999999997"),    // epoch 1 + 999999999 ns
-    ("/times/pre1970.txt", "mtime_extra", "20"),          // 5 ns
+    ("/times/y2040.txt", "mtime_extra", "3999999997"), // epoch 1 + 999999999 ns
+    ("/times/pre1970.txt", "mtime_extra", "20"),       // 5 ns
     ("/modes/private", "uid", "1234"),
     ("/modes/private", "gid", "5678"),
 ];
@@ -145,11 +163,19 @@ pub fn expected_for(lab: &Lab, v: &Ext4Variant) -> Manifest {
     }
     let set = |m: &mut Manifest, k: &str, f: &dyn Fn(&mut Entry)| f(m.entries.get_mut(k).unwrap());
     if !v.small_inodes {
-        set(&mut m, "times/ns.txt", &|e| e.mtime = Some((1_700_000_000, 123_456_789)));
-        set(&mut m, "times/y2040.txt", &|e| e.mtime = Some((2_208_988_800, 999_999_999)));
-        set(&mut m, "times/pre1970.txt", &|e| e.mtime = Some((-31_536_000, 5)));
+        set(&mut m, "times/ns.txt", &|e| {
+            e.mtime = Some((1_700_000_000, 123_456_789))
+        });
+        set(&mut m, "times/y2040.txt", &|e| {
+            e.mtime = Some((2_208_988_800, 999_999_999))
+        });
+        set(&mut m, "times/pre1970.txt", &|e| {
+            e.mtime = Some((-31_536_000, 5))
+        });
     } else {
-        set(&mut m, "times/y2040.txt", &|e| e.mtime = Some((0x83AA7E80u32 as i32 as i64, 0)));
+        set(&mut m, "times/y2040.txt", &|e| {
+            e.mtime = Some((0x83AA7E80u32 as i32 as i64, 0))
+        });
     }
     set(&mut m, "modes/private", &|e| {
         e.uid = Some(1234);

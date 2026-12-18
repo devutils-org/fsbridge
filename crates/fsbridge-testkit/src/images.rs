@@ -15,17 +15,72 @@ pub struct Ext4Variant {
 }
 
 pub const EXT4_VARIANTS: &[Ext4Variant] = &[
-    Ext4Variant { name: "ext4-default", mkfs_args: &["-t", "ext4", "-b", "4096"], build_htree: false, small_inodes: false },
-    Ext4Variant { name: "ext4-1k-blocks", mkfs_args: &["-t", "ext4", "-b", "1024"], build_htree: false, small_inodes: false },
-    Ext4Variant { name: "ext4-htree", mkfs_args: &["-t", "ext4", "-b", "1024"], build_htree: true, small_inodes: false },
-    Ext4Variant { name: "ext4-inline-data", mkfs_args: &["-t", "ext4", "-O", "inline_data"], build_htree: false, small_inodes: false },
-    Ext4Variant { name: "ext4-no-csum-32bit", mkfs_args: &["-t", "ext4", "-O", "^metadata_csum,^64bit"], build_htree: false, small_inodes: false },
-    Ext4Variant { name: "ext4-meta-bg", mkfs_args: &["-t", "ext4", "-O", "meta_bg,^resize_inode"], build_htree: false, small_inodes: false },
-    Ext4Variant { name: "ext4-bigalloc", mkfs_args: &["-t", "ext4", "-O", "bigalloc", "-C", "16384"], build_htree: false, small_inodes: false },
-    Ext4Variant { name: "ext4-casefold", mkfs_args: &["-t", "ext4", "-O", "casefold"], build_htree: false, small_inodes: false },
-    Ext4Variant { name: "ext4-128-inodes", mkfs_args: &["-t", "ext4", "-I", "128"], build_htree: false, small_inodes: true },
-    Ext4Variant { name: "ext3", mkfs_args: &["-t", "ext3"], build_htree: false, small_inodes: false },
-    Ext4Variant { name: "ext2", mkfs_args: &["-t", "ext2"], build_htree: false, small_inodes: false },
+    Ext4Variant {
+        name: "ext4-default",
+        mkfs_args: &["-t", "ext4", "-b", "4096"],
+        build_htree: false,
+        small_inodes: false,
+    },
+    Ext4Variant {
+        name: "ext4-1k-blocks",
+        mkfs_args: &["-t", "ext4", "-b", "1024"],
+        build_htree: false,
+        small_inodes: false,
+    },
+    Ext4Variant {
+        name: "ext4-htree",
+        mkfs_args: &["-t", "ext4", "-b", "1024"],
+        build_htree: true,
+        small_inodes: false,
+    },
+    Ext4Variant {
+        name: "ext4-inline-data",
+        mkfs_args: &["-t", "ext4", "-O", "inline_data"],
+        build_htree: false,
+        small_inodes: false,
+    },
+    Ext4Variant {
+        name: "ext4-no-csum-32bit",
+        mkfs_args: &["-t", "ext4", "-O", "^metadata_csum,^64bit"],
+        build_htree: false,
+        small_inodes: false,
+    },
+    Ext4Variant {
+        name: "ext4-meta-bg",
+        mkfs_args: &["-t", "ext4", "-O", "meta_bg,^resize_inode"],
+        build_htree: false,
+        small_inodes: false,
+    },
+    Ext4Variant {
+        name: "ext4-bigalloc",
+        mkfs_args: &["-t", "ext4", "-O", "bigalloc", "-C", "16384"],
+        build_htree: false,
+        small_inodes: false,
+    },
+    Ext4Variant {
+        name: "ext4-casefold",
+        mkfs_args: &["-t", "ext4", "-O", "casefold"],
+        build_htree: false,
+        small_inodes: false,
+    },
+    Ext4Variant {
+        name: "ext4-128-inodes",
+        mkfs_args: &["-t", "ext4", "-I", "128"],
+        build_htree: false,
+        small_inodes: true,
+    },
+    Ext4Variant {
+        name: "ext3",
+        mkfs_args: &["-t", "ext3"],
+        build_htree: false,
+        small_inodes: false,
+    },
+    Ext4Variant {
+        name: "ext2",
+        mkfs_args: &["-t", "ext2"],
+        build_htree: false,
+        small_inodes: false,
+    },
 ];
 
 fn run(cmd: &mut Command) -> Result<String, String> {
@@ -53,7 +108,16 @@ pub fn mkfs_ext(src: &Path, img: &Path, size_mib: u64, v: &Ext4Variant) -> Resul
     f.set_len(size_mib << 20).map_err(|e| e.to_string())?;
     drop(f);
     run(Command::new("mke2fs")
-        .args(["-q", "-F", "-L", "fsbridge-lab", "-U", "6a1f0c5e-7b1d-4e44-9c4a-2f6d3b9e8a01", "-E", "hash_seed=1b4f0c5e-7b1d-4e44-9c4a-2f6d3b9e8a01"])
+        .args([
+            "-q",
+            "-F",
+            "-L",
+            "fsbridge-lab",
+            "-U",
+            "6a1f0c5e-7b1d-4e44-9c4a-2f6d3b9e8a01",
+            "-E",
+            "hash_seed=1b4f0c5e-7b1d-4e44-9c4a-2f6d3b9e8a01",
+        ])
         .args(v.mkfs_args)
         .arg("-d")
         .arg(src)
@@ -61,9 +125,16 @@ pub fn mkfs_ext(src: &Path, img: &Path, size_mib: u64, v: &Ext4Variant) -> Resul
         .env("E2FSPROGS_FAKE_TIME", "1700000000"))?;
     if v.build_htree {
         // e2fsck exits 1 when it modified the fs, which is expected here.
-        let st = Command::new("e2fsck").args(["-fyD"]).arg(img).output().map_err(|e| e.to_string())?;
+        let st = Command::new("e2fsck")
+            .args(["-fyD"])
+            .arg(img)
+            .output()
+            .map_err(|e| e.to_string())?;
         if st.status.code().unwrap_or(8) > 1 {
-            return Err(format!("e2fsck -fyD failed: {}", String::from_utf8_lossy(&st.stdout)));
+            return Err(format!(
+                "e2fsck -fyD failed: {}",
+                String::from_utf8_lossy(&st.stdout)
+            ));
         }
     }
     Ok(())
@@ -71,8 +142,16 @@ pub fn mkfs_ext(src: &Path, img: &Path, size_mib: u64, v: &Ext4Variant) -> Resul
 
 /// Change ownership of an inode inside an image (debugfs -w, image only).
 pub fn debugfs_set_owner(img: &Path, path: &str, uid: u32, gid: u32) -> Result<(), String> {
-    run(Command::new("debugfs").arg("-w").arg("-R").arg(format!("sif {path} uid {uid}")).arg(img))?;
-    run(Command::new("debugfs").arg("-w").arg("-R").arg(format!("sif {path} gid {gid}")).arg(img))?;
+    run(Command::new("debugfs")
+        .arg("-w")
+        .arg("-R")
+        .arg(format!("sif {path} uid {uid}"))
+        .arg(img))?;
+    run(Command::new("debugfs")
+        .arg("-w")
+        .arg("-R")
+        .arg(format!("sif {path} gid {gid}"))
+        .arg(img))?;
     Ok(())
 }
 
@@ -123,18 +202,30 @@ pub fn partitioned(fs_images: &[&Path], table: Table, out: &Path) -> Result<Path
         .spawn()
         .map_err(|e| format!("sfdisk: {e}"))?;
     use std::io::Write;
-    child.stdin.take().unwrap().write_all(script.as_bytes()).map_err(|e| e.to_string())?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .map_err(|e| e.to_string())?;
     let o = child.wait_with_output().map_err(|e| e.to_string())?;
     if !o.status.success() {
-        return Err(format!("sfdisk failed: {}", String::from_utf8_lossy(&o.stderr)));
+        return Err(format!(
+            "sfdisk failed: {}",
+            String::from_utf8_lossy(&o.stderr)
+        ));
     }
-    let disk = std::fs::OpenOptions::new().write(true).open(out).map_err(|e| e.to_string())?;
+    let disk = std::fs::OpenOptions::new()
+        .write(true)
+        .open(out)
+        .map_err(|e| e.to_string())?;
     for (start, _, img) in layout {
         let data = std::fs::read(img).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::FileExt;
-            disk.write_all_at(&data, start * 512).map_err(|e| e.to_string())?;
+            disk.write_all_at(&data, start * 512)
+                .map_err(|e| e.to_string())?;
         }
     }
     Ok(out.to_path_buf())

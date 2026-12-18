@@ -27,7 +27,11 @@ impl NativeWriter {
         }
         let mut safe = HashSet::new();
         safe.insert(root.clone());
-        Ok(Self { root, caps: OnceLock::new(), safe_dirs: Mutex::new(safe) })
+        Ok(Self {
+            root,
+            caps: OnceLock::new(),
+            safe_dirs: Mutex::new(safe),
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -44,11 +48,18 @@ impl NativeWriter {
     /// Verify every ancestor of `p` (below root) is a real directory, not a
     /// symlink, so writes cannot escape the destination tree.
     fn check_parent(&self, p: &VPath) -> Result<PathBuf> {
-        let parent = p.parent().ok_or_else(|| FsError::InvalidPath("cannot write the root itself".into()))?;
+        let parent = p
+            .parent()
+            .ok_or_else(|| FsError::InvalidPath("cannot write the root itself".into()))?;
         let mut cur = self.root.clone();
         for c in parent.components() {
             cur.push(platform::os_name(c.as_bytes())?);
-            if self.safe_dirs.lock().unwrap_or_else(|e| e.into_inner()).contains(&cur) {
+            if self
+                .safe_dirs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&cur)
+            {
                 continue;
             }
             let m = std::fs::symlink_metadata(&cur).map_err(|e| io_err(&cur, e))?;
@@ -61,7 +72,10 @@ impl NativeWriter {
             if !m.is_dir() {
                 return Err(FsError::NotADirectory(cur.display().to_string()));
             }
-            self.safe_dirs.lock().unwrap_or_else(|e| e.into_inner()).insert(cur.clone());
+            self.safe_dirs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(cur.clone());
         }
         Ok(cur)
     }
@@ -79,7 +93,11 @@ pub struct NativeSink {
 
 impl Write for NativeSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.file.as_mut().expect("sink used after commit").write(buf)?;
+        let n = self
+            .file
+            .as_mut()
+            .expect("sink used after commit")
+            .write(buf)?;
         self.pos += n as u64;
         Ok(n)
     }
@@ -167,7 +185,9 @@ impl std::io::Read for PositionalReader {
 
 impl FilesystemWriter for NativeWriter {
     fn capabilities(&self) -> Capabilities {
-        self.caps.get_or_init(|| crate::probe::probe_capabilities(&self.root)).clone()
+        self.caps
+            .get_or_init(|| crate::probe::probe_capabilities(&self.root))
+            .clone()
     }
 
     fn exists(&self, path: &VPath) -> Result<Option<Metadata>> {
@@ -195,13 +215,18 @@ impl FilesystemWriter for NativeWriter {
             }
             Err(e) => return Err(io_err(&p, e)),
         }
-        self.safe_dirs.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
+        self.safe_dirs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(p);
         Ok(())
     }
 
     fn create_file(&self, path: &VPath, opts: &WriteOptions) -> Result<Box<dyn FileSink>> {
         let parent = self.check_parent(path)?;
-        let name = path.file_name().ok_or_else(|| FsError::InvalidPath(path.to_string()))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| FsError::InvalidPath(path.to_string()))?;
         let dest = parent.join(platform::os_name(name.as_bytes())?);
         if std::fs::symlink_metadata(&dest).is_ok() {
             return Err(FsError::AlreadyExists(dest.display().to_string()));
@@ -214,8 +239,13 @@ impl FilesystemWriter for NativeWriter {
                 return Err(FsError::AlreadyExists(tmp.display().to_string()));
             }
             existing = m.len();
-            let mut f = std::fs::OpenOptions::new().write(true).read(true).open(&tmp).map_err(|e| io_err(&tmp, e))?;
-            f.seek(SeekFrom::Start(existing)).map_err(|e| io_err(&tmp, e))?;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .read(true)
+                .open(&tmp)
+                .map_err(|e| io_err(&tmp, e))?;
+            f.seek(SeekFrom::Start(existing))
+                .map_err(|e| io_err(&tmp, e))?;
             f
         } else {
             let _ = std::fs::remove_file(&tmp);
@@ -264,7 +294,12 @@ impl FilesystemWriter for NativeWriter {
         std::fs::hard_link(&src, &dst).map_err(|e| io_err(&dst, e))
     }
 
-    fn apply_metadata(&self, path: &VPath, md: &Metadata, apply_owner: bool) -> Result<Vec<String>> {
+    fn apply_metadata(
+        &self,
+        path: &VPath,
+        md: &Metadata,
+        apply_owner: bool,
+    ) -> Result<Vec<String>> {
         let p = host_path(&self.root, path)?;
         let caps = self.capabilities();
         let mut notes = Vec::new();
@@ -295,11 +330,11 @@ impl FilesystemWriter for NativeWriter {
                 notes.push(format!("timestamps not applied: {e}"));
             }
         }
-        if let (Some(b), false) = (md.btime, is_link) {
-            match platform::set_btime(&p, b) {
-                Ok(true) => {}
-                Ok(false) => notes.push("birth time not settable on this host".into()),
-                Err(e) => notes.push(format!("birth time not applied: {e}")),
+        // Birth time: only attempted where settable; its absence is reported
+        // once at negotiation level, not per entry.
+        if let (Some(b), false, true) = (md.btime, is_link, caps.btime) {
+            if let Err(e) = platform::set_btime(&p, b) {
+                notes.push(format!("birth time not applied: {e}"));
             }
         }
         Ok(notes)
@@ -321,7 +356,10 @@ impl FilesystemWriter for NativeWriter {
 
     fn read_xattrs(&self, path: &VPath) -> Result<Vec<Xattr>> {
         let p = host_path(&self.root, path)?;
-        Ok(platform::list_xattrs(&p)?.into_iter().map(|(name, value)| Xattr { name, value }).collect())
+        Ok(platform::list_xattrs(&p)?
+            .into_iter()
+            .map(|(name, value)| Xattr { name, value })
+            .collect())
     }
 
     fn read_link(&self, path: &VPath) -> Result<Vec<u8>> {
@@ -359,10 +397,16 @@ mod tests {
         let mut s = w.create_file(&p, &WriteOptions::default()).unwrap();
         s.write_all(b"hello").unwrap();
         s.skip_hole(10).unwrap();
-        assert!(!d.path().join("a.txt").exists(), "final name must not exist before commit");
+        assert!(
+            !d.path().join("a.txt").exists(),
+            "final name must not exist before commit"
+        );
         s.commit().unwrap();
         assert_eq!(std::fs::metadata(d.path().join("a.txt")).unwrap().len(), 15);
-        assert!(matches!(w.create_file(&p, &WriteOptions::default()), Err(FsError::AlreadyExists(_))));
+        assert!(matches!(
+            w.create_file(&p, &WriteOptions::default()),
+            Err(FsError::AlreadyExists(_))
+        ));
     }
 
     #[cfg(unix)]
@@ -386,7 +430,10 @@ mod tests {
         s.write_all(&[1u8; 100]).unwrap();
         s.checkpoint().unwrap();
         drop(s); // simulated crash: no commit, no abort
-        let opts = WriteOptions { resume: true, ..Default::default() };
+        let opts = WriteOptions {
+            resume: true,
+            ..Default::default()
+        };
         let mut s = w.create_file(&p, &opts).unwrap();
         assert_eq!(s.existing_len(), 100);
         s.write_all(&[2u8; 5]).unwrap();

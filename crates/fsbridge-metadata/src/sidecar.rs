@@ -49,7 +49,8 @@ impl Sidecar {
         Self {
             format: FORMAT.into(),
             version: VERSION,
-            created: fsbridge_core::Timestamp::from_system_time(std::time::SystemTime::now()).to_rfc3339(),
+            created: fsbridge_core::Timestamp::from_system_time(std::time::SystemTime::now())
+                .to_rfc3339(),
             source,
             source_filesystem: src_fs,
             destination_filesystem: dst_fs,
@@ -58,12 +59,16 @@ impl Sidecar {
     }
 
     pub fn parse(data: &[u8]) -> Result<Self, String> {
-        let s: Sidecar = serde_json::from_slice(data).map_err(|e| format!("invalid sidecar: {e}"))?;
+        let s: Sidecar =
+            serde_json::from_slice(data).map_err(|e| format!("invalid sidecar: {e}"))?;
         if s.format != FORMAT {
             return Err(format!("not an FSBridge sidecar (format '{}')", s.format));
         }
         if s.version > VERSION {
-            return Err(format!("sidecar version {} is newer than supported ({VERSION})", s.version));
+            return Err(format!(
+                "sidecar version {} is newer than supported ({VERSION})",
+                s.version
+            ));
         }
         Ok(s)
     }
@@ -74,8 +79,11 @@ pub fn hex(b: &[u8]) -> String {
 }
 
 pub fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
 }

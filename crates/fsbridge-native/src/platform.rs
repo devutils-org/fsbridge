@@ -13,9 +13,12 @@ pub fn os_name(b: &[u8]) -> Result<OsString> {
 
 #[cfg(not(unix))]
 pub fn os_name(b: &[u8]) -> Result<OsString> {
-    std::str::from_utf8(b)
-        .map(OsString::from)
-        .map_err(|_| FsError::InvalidPath(format!("name is not valid UTF-8: {}", String::from_utf8_lossy(b))))
+    std::str::from_utf8(b).map(OsString::from).map_err(|_| {
+        FsError::InvalidPath(format!(
+            "name is not valid UTF-8: {}",
+            String::from_utf8_lossy(b)
+        ))
+    })
 }
 
 #[cfg(unix)]
@@ -35,7 +38,10 @@ pub fn link_target_bytes(p: &Path) -> std::io::Result<Vec<u8>> {
 }
 #[cfg(not(unix))]
 pub fn link_target_bytes(p: &Path) -> std::io::Result<Vec<u8>> {
-    Ok(std::fs::read_link(p)?.to_string_lossy().replace('\\', "/").into_bytes())
+    Ok(std::fs::read_link(p)?
+        .to_string_lossy()
+        .replace('\\', "/")
+        .into_bytes())
 }
 
 pub fn metadata_from_std(m: &std::fs::Metadata) -> Metadata {
@@ -91,7 +97,9 @@ fn fill_platform(md: &mut Metadata, m: &std::fs::Metadata) {
     md.mtime = Some(Timestamp::new(m.mtime(), m.mtime_nsec() as u32));
     md.atime = Some(Timestamp::new(m.atime(), m.atime_nsec() as u32));
     md.allocated = Some(m.blocks() * 512);
-    if md.file_type == fsbridge_core::FileType::BlockDevice || md.file_type == fsbridge_core::FileType::CharDevice {
+    if md.file_type == fsbridge_core::FileType::BlockDevice
+        || md.file_type == fsbridge_core::FileType::CharDevice
+    {
         md.rdev = Some(m.rdev());
     }
 }
@@ -121,14 +129,27 @@ fn last_err(p: &Path) -> FsError {
 #[cfg(unix)]
 pub fn set_times(p: &Path, atime: Option<Timestamp>, mtime: Option<Timestamp>) -> Result<()> {
     let ts = |t: Option<Timestamp>| match t {
-        Some(t) => libc::timespec { tv_sec: t.secs as libc::time_t, tv_nsec: t.nanos as _ },
-        None => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
+        Some(t) => libc::timespec {
+            tv_sec: t.secs as libc::time_t,
+            tv_nsec: t.nanos as _,
+        },
+        None => libc::timespec {
+            tv_sec: 0,
+            tv_nsec: libc::UTIME_OMIT,
+        },
     };
     let times = [ts(atime), ts(mtime)];
     let c = cpath(p)?;
     // SAFETY: `c` is a valid NUL-terminated path, `times` points to two
     // initialized timespec values as utimensat requires.
-    let r = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+    let r = unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            c.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
     if r != 0 {
         return Err(last_err(p));
     }
@@ -137,7 +158,10 @@ pub fn set_times(p: &Path, atime: Option<Timestamp>, mtime: Option<Timestamp>) -
 
 #[cfg(windows)]
 pub fn set_times(p: &Path, atime: Option<Timestamp>, mtime: Option<Timestamp>) -> Result<()> {
-    let f = std::fs::OpenOptions::new().write(true).open(p).map_err(|e| crate::io_err(p, e))?;
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(p)
+        .map_err(|e| crate::io_err(p, e))?;
     let mut t = std::fs::FileTimes::new();
     if let Some(a) = atime.and_then(|a| a.to_system_time()) {
         t = t.set_accessed(a);
@@ -151,9 +175,15 @@ pub fn set_times(p: &Path, atime: Option<Timestamp>, mtime: Option<Timestamp>) -
 #[cfg(windows)]
 pub fn set_btime(p: &Path, btime: Timestamp) -> Result<bool> {
     use std::os::windows::fs::FileTimesExt;
-    let Some(b) = btime.to_system_time() else { return Ok(false) };
-    let f = std::fs::OpenOptions::new().write(true).open(p).map_err(|e| crate::io_err(p, e))?;
-    f.set_times(std::fs::FileTimes::new().set_created(b)).map_err(|e| crate::io_err(p, e))?;
+    let Some(b) = btime.to_system_time() else {
+        return Ok(false);
+    };
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(p)
+        .map_err(|e| crate::io_err(p, e))?;
+    f.set_times(std::fs::FileTimes::new().set_created(b))
+        .map_err(|e| crate::io_err(p, e))?;
     Ok(true)
 }
 #[cfg(not(windows))]
@@ -165,12 +195,15 @@ pub fn set_btime(_p: &Path, _btime: Timestamp) -> Result<bool> {
 #[cfg(unix)]
 pub fn chmod(p: &Path, mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).map_err(|e| crate::io_err(p, e))
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode))
+        .map_err(|e| crate::io_err(p, e))
 }
 #[cfg(not(unix))]
 pub fn chmod(p: &Path, mode: u32) -> Result<()> {
     // Windows: only the read-only attribute maps (no owner write bit => read-only).
-    let mut perm = std::fs::metadata(p).map_err(|e| crate::io_err(p, e))?.permissions();
+    let mut perm = std::fs::metadata(p)
+        .map_err(|e| crate::io_err(p, e))?
+        .permissions();
     perm.set_readonly(mode & 0o200 == 0);
     std::fs::set_permissions(p, perm).map_err(|e| crate::io_err(p, e))
 }
@@ -181,7 +214,9 @@ pub fn lchown(p: &Path, uid: u32, gid: u32) -> Result<()> {
 }
 #[cfg(not(unix))]
 pub fn lchown(_p: &Path, _uid: u32, _gid: u32) -> Result<()> {
-    Err(FsError::Unsupported("ownership (uid/gid) on this host".into()))
+    Err(FsError::Unsupported(
+        "ownership (uid/gid) on this host".into(),
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -189,7 +224,15 @@ pub fn set_xattr(p: &Path, name: &str, value: &[u8]) -> Result<()> {
     let c = cpath(p)?;
     let n = std::ffi::CString::new(name).map_err(|_| FsError::InvalidPath(name.into()))?;
     // SAFETY: valid C strings and a value buffer of the given length.
-    let r = unsafe { libc::lsetxattr(c.as_ptr(), n.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+    let r = unsafe {
+        libc::lsetxattr(
+            c.as_ptr(),
+            n.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
     if r != 0 {
         return Err(last_err(p));
     }
@@ -200,7 +243,16 @@ pub fn set_xattr(p: &Path, name: &str, value: &[u8]) -> Result<()> {
     let c = cpath(p)?;
     let n = std::ffi::CString::new(name).map_err(|_| FsError::InvalidPath(name.into()))?;
     // SAFETY: valid C strings and a value buffer of the given length.
-    let r = unsafe { libc::setxattr(c.as_ptr(), n.as_ptr(), value.as_ptr().cast(), value.len(), 0, libc::XATTR_NOFOLLOW) };
+    let r = unsafe {
+        libc::setxattr(
+            c.as_ptr(),
+            n.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    };
     if r != 0 {
         return Err(last_err(p));
     }
@@ -208,7 +260,9 @@ pub fn set_xattr(p: &Path, name: &str, value: &[u8]) -> Result<()> {
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn set_xattr(_p: &Path, _name: &str, _value: &[u8]) -> Result<()> {
-    Err(FsError::Unsupported("extended attributes on this host".into()))
+    Err(FsError::Unsupported(
+        "extended attributes on this host".into(),
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -240,7 +294,8 @@ pub fn list_xattrs(p: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         }
         let mut v = vec![0u8; sz as usize];
         // SAFETY: buffer sized by the probing call.
-        let sz = unsafe { libc::lgetxattr(c.as_ptr(), cn.as_ptr(), v.as_mut_ptr().cast(), v.len()) };
+        let sz =
+            unsafe { libc::lgetxattr(c.as_ptr(), cn.as_ptr(), v.as_mut_ptr().cast(), v.len()) };
         if sz < 0 {
             continue;
         }
@@ -269,13 +324,23 @@ pub fn list_xattrs(p: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     for name in names.split(|&b| b == 0).filter(|s| !s.is_empty()) {
         let cn = std::ffi::CString::new(name).unwrap_or_default();
         // SAFETY: probing call.
-        let sz = unsafe { libc::getxattr(c.as_ptr(), cn.as_ptr(), std::ptr::null_mut(), 0, 0, opt) };
+        let sz =
+            unsafe { libc::getxattr(c.as_ptr(), cn.as_ptr(), std::ptr::null_mut(), 0, 0, opt) };
         if sz < 0 {
             continue;
         }
         let mut v = vec![0u8; sz as usize];
         // SAFETY: sized buffer.
-        let sz = unsafe { libc::getxattr(c.as_ptr(), cn.as_ptr(), v.as_mut_ptr().cast(), v.len(), 0, opt) };
+        let sz = unsafe {
+            libc::getxattr(
+                c.as_ptr(),
+                cn.as_ptr(),
+                v.as_mut_ptr().cast(),
+                v.len(),
+                0,
+                opt,
+            )
+        };
         if sz < 0 {
             continue;
         }
@@ -343,7 +408,12 @@ pub fn fs_type(p: &Path) -> Option<String> {
     if unsafe { libc::statfs(c.as_ptr(), &mut s) } != 0 {
         return None;
     }
-    let name: Vec<u8> = s.f_fstypename.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+    let name: Vec<u8> = s
+        .f_fstypename
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8)
+        .collect();
     Some(String::from_utf8_lossy(&name).into_owned())
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -404,11 +474,13 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> Result<()> {
 #[cfg(unix)]
 pub fn symlink(target: &[u8], at: &Path) -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
-    std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), at).map_err(|e| crate::io_err(at, e))
+    std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), at)
+        .map_err(|e| crate::io_err(at, e))
 }
 #[cfg(windows)]
 pub fn symlink(target: &[u8], at: &Path) -> Result<()> {
-    let t = std::str::from_utf8(target).map_err(|_| FsError::InvalidPath("non-UTF-8 symlink target".into()))?;
+    let t = std::str::from_utf8(target)
+        .map_err(|_| FsError::InvalidPath("non-UTF-8 symlink target".into()))?;
     // Windows needs to know whether the target is a directory; we create a
     // file symlink (requires Developer Mode or SeCreateSymbolicLinkPrivilege).
     std::os::windows::fs::symlink_file(t.replace('/', "\\"), at).map_err(|e| crate::io_err(at, e))

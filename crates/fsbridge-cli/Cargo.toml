@@ -32,3 +32,6 @@ fsbridge-ext4.workspace = true
 tempfile.workspace = true
 
 blake3.workspace = true
+
+[lints]
+workspace = true

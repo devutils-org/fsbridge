@@ -84,15 +84,17 @@ pub fn parse(dev: &dyn BlockDevice, h: MbrHeader, ss: u32) -> Result<PartitionTa
     let mut parts = Vec::new();
     let mut warnings = Vec::new();
     let push = |parts: &mut Vec<Partition>,
-                    warnings: &mut Vec<String>,
-                    index: u32,
-                    e: &RawEntry,
-                    base: u64,
-                    logical: bool| {
+                warnings: &mut Vec<String>,
+                index: u32,
+                e: &RawEntry,
+                base: u64,
+                logical: bool| {
         let start = (base + u64::from(e.lba)) * ss;
         let mut psize = u64::from(e.sectors) * ss;
         if start >= size {
-            warnings.push(format!("partition {index} starts beyond end of device; ignored"));
+            warnings.push(format!(
+                "partition {index} starts beyond end of device; ignored"
+            ));
             return;
         }
         if start + psize > size {
@@ -140,7 +142,9 @@ pub fn parse(dev: &dyn BlockDevice, h: MbrHeader, ss: u32) -> Result<PartitionTa
                 break;
             }
             if seen.len() > MAX_LOGICAL {
-                warnings.push(format!("more than {MAX_LOGICAL} logical partitions; stopped"));
+                warnings.push(format!(
+                    "more than {MAX_LOGICAL} logical partitions; stopped"
+                ));
                 break;
             }
             let off = ebr_lba * ss;

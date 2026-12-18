@@ -34,7 +34,13 @@ fn ftype(t: u8) -> Option<FileType> {
 }
 
 /// Parse dirents in `buf`. `max_ino` bounds inode numbers.
-pub fn parse_block(buf: &[u8], filetype: bool, block_size: usize, max_ino: u32, out: &mut Vec<RawDirent>) -> Result<()> {
+pub fn parse_block(
+    buf: &[u8],
+    filetype: bool,
+    block_size: usize,
+    max_ino: u32,
+    out: &mut Vec<RawDirent>,
+) -> Result<()> {
     let mut off = 0usize;
     while off + 8 <= buf.len() {
         let ino = u32_at(buf, off);
@@ -44,15 +50,19 @@ pub fn parse_block(buf: &[u8], filetype: bool, block_size: usize, max_ino: u32, 
         } else {
             (u16_at(buf, off + 6) as usize, 0)
         };
-        if rl < 8 || rl % 4 != 0 || off + rl > buf.len() {
-            return Err(FsError::corrupt(format!("ext4: invalid dirent rec_len {rl} at offset {off}")));
+        if rl < 8 || !rl.is_multiple_of(4) || off + rl > buf.len() {
+            return Err(FsError::corrupt(format!(
+                "ext4: invalid dirent rec_len {rl} at offset {off}"
+            )));
         }
         if ino != 0 {
             if name_len == 0 || 8 + name_len > rl {
                 return Err(FsError::corrupt("ext4: dirent name exceeds record"));
             }
             if ino > max_ino {
-                return Err(FsError::corrupt(format!("ext4: dirent inode {ino} out of range")));
+                return Err(FsError::corrupt(format!(
+                    "ext4: dirent inode {ino} out of range"
+                )));
             }
             let name = buf[off + 8..off + 8 + name_len].to_vec();
             if name != b"." && name != b".." {

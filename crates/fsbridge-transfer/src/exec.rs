@@ -1,11 +1,13 @@
 //! Plan execution.
 
-use crate::journal::{JournalRecord, ResumeState};
+use crate::journal::{key as jkey, JournalRecord, ResumeState};
 use crate::plan::{Action, Plan, PlanEntry};
 use crate::rate::RateLimiter;
 use crate::report::{EntryOutcome, OutcomeStatus, Totals, TransferReport, TransferStatus};
 use crate::{Journal, Progress, TransferOptions};
-use fsbridge_core::{FileSink, FileType, FilesystemReader, FilesystemWriter, FsError, ReaderExt, VPath, WriteOptions};
+use fsbridge_core::{
+    FileSink, FileType, FilesystemReader, FilesystemWriter, FsError, ReaderExt, VPath, WriteOptions,
+};
 use fsbridge_integrity::{Hasher, VerifyLevel};
 use fsbridge_metadata::sidecar::{hex, Sidecar, SidecarEntry, SIDECAR_DIR};
 use fsbridge_metadata::{xattr_applicable, ApplyContext, Policy};
@@ -59,7 +61,9 @@ impl Ctx<'_> {
         if matches!(e, FsError::Device(_)) {
             let n = self.consecutive_dev_errors.fetch_add(1, Ordering::SeqCst) + 1;
             if n >= self.opts.max_consecutive_device_errors {
-                let msg = format!("{n} consecutive source device errors: source unavailable (disconnected?)");
+                let msg = format!(
+                    "{n} consecutive source device errors: source unavailable (disconnected?)"
+                );
                 return CopyErr::Fatal(e, msg);
             }
         }
@@ -84,7 +88,9 @@ enum Chunk {
 
 /// Segments `(offset, len, is_data)` covering `[0, size)`.
 fn segments(ranges: Option<Vec<(u64, u64)>>, size: u64) -> Vec<(u64, u64, bool)> {
-    let Some(r) = ranges else { return vec![(0, size, true)] };
+    let Some(r) = ranges else {
+        return vec![(0, size, true)];
+    };
     let mut out = Vec::new();
     let mut pos = 0;
     for (o, l) in r {
@@ -104,7 +110,13 @@ fn segments(ranges: Option<Vec<(u64, u64)>>, size: u64) -> Vec<(u64, u64, bool)>
     out
 }
 
-fn produce(ctx: &Ctx, e: &PlanEntry, segs: &[(u64, u64, bool)], tx: SyncSender<Chunk>, pool: Receiver<Vec<u8>>) {
+fn produce(
+    ctx: &Ctx,
+    e: &PlanEntry,
+    segs: &[(u64, u64, bool)],
+    tx: SyncSender<Chunk>,
+    pool: Receiver<Vec<u8>>,
+) {
     let cs = ctx.opts.chunk_size as u64;
     for &(off, len, data) in segs {
         if !data {
@@ -119,10 +131,15 @@ fn produce(ctx: &Ctx, e: &PlanEntry, segs: &[(u64, u64, bool)], tx: SyncSender<C
                 return;
             }
             let n = cs.min(off + len - pos) as usize;
-            let mut buf = pool.try_recv().unwrap_or_else(|_| vec![0u8; ctx.opts.chunk_size]);
+            let mut buf = pool
+                .try_recv()
+                .unwrap_or_else(|_| vec![0u8; ctx.opts.chunk_size]);
             let mut got = 0;
             while got < n {
-                match ctx.reader.read_at(e.node, pos + got as u64, &mut buf[got..n]) {
+                match ctx
+                    .reader
+                    .read_at(e.node, pos + got as u64, &mut buf[got..n])
+                {
                     Ok(0) => {
                         let _ = tx.send(Chunk::Err(CopyErr::Failed(FsError::corrupt(format!(
                             "unexpected end of file at {} (declared size {})",
@@ -158,15 +175,26 @@ fn hash_hole(h: &mut Hasher, len: u64) {
 }
 
 /// Copy one regular file. Returns (bytes, hash, notes).
-fn copy_file(ctx: &Ctx, e: &PlanEntry, allow_resume: bool) -> Result<(u64, Option<String>, Vec<String>), CopyErr> {
-    let dest_key = e.dest.to_string();
-    let checkpoint = if allow_resume { ctx.resume.checkpoints.get(&dest_key).copied().unwrap_or(0) } else { 0 };
+fn copy_file(
+    ctx: &Ctx,
+    e: &PlanEntry,
+    allow_resume: bool,
+) -> Result<(u64, Option<String>, Vec<String>), CopyErr> {
+    let dest_key = jkey(&e.dest);
+    let checkpoint = if allow_resume {
+        ctx.resume.checkpoints.get(&dest_key).copied().unwrap_or(0)
+    } else {
+        0
+    };
     let wopts = WriteOptions {
         durable: ctx.opts.verify == VerifyLevel::Strict,
         size_hint: Some(e.md.size),
         resume: checkpoint > 0,
     };
-    let mut sink = ctx.writer.create_file(&e.dest, &wopts).map_err(CopyErr::Failed)?;
+    let mut sink = ctx
+        .writer
+        .create_file(&e.dest, &wopts)
+        .map_err(CopyErr::Failed)?;
     let res = copy_into(ctx, e, sink.as_mut(), checkpoint);
     match res {
         Ok((n, hash, notes)) => {
@@ -192,7 +220,12 @@ fn copy_file(ctx: &Ctx, e: &PlanEntry, allow_resume: bool) -> Result<(u64, Optio
     }
 }
 
-fn copy_into(ctx: &Ctx, e: &PlanEntry, sink: &mut dyn FileSink, checkpoint: u64) -> Result<(u64, Option<String>, Vec<String>), CopyErr> {
+fn copy_into(
+    ctx: &Ctx,
+    e: &PlanEntry,
+    sink: &mut dyn FileSink,
+    checkpoint: u64,
+) -> Result<(u64, Option<String>, Vec<String>), CopyErr> {
     let mut notes = Vec::new();
     let size = e.md.size;
     let want_hash = ctx.opts.verify != VerifyLevel::Fast;
@@ -201,9 +234,13 @@ fn copy_into(ctx: &Ctx, e: &PlanEntry, sink: &mut dyn FileSink, checkpoint: u64)
     let mut resume_from = 0u64;
     let mut prefix_check: Option<(String, Hasher)> = None;
     if checkpoint > 0 && sink.existing_len() >= checkpoint && checkpoint <= size {
-        sink.truncate_to(checkpoint).map_err(|x| ctx.classify_write(x, "truncate"))?;
-        let mut rb = sink.read_back(false).map_err(|x| ctx.classify_write(x, "read back"))?;
-        let (dh, _) = fsbridge_integrity::hash_reader(ctx.opts.hash, &mut rb).map_err(|x| ctx.classify_write(x, "read back"))?;
+        sink.truncate_to(checkpoint)
+            .map_err(|x| ctx.classify_write(x, "truncate"))?;
+        let mut rb = sink
+            .read_back(false)
+            .map_err(|x| ctx.classify_write(x, "read back"))?;
+        let (dh, _) = fsbridge_integrity::hash_reader(ctx.opts.hash, &mut rb)
+            .map_err(|x| ctx.classify_write(x, "read back"))?;
         drop(rb);
         prefix_check = Some((dh, Hasher::new(ctx.opts.hash)));
         resume_from = checkpoint;
@@ -213,10 +250,13 @@ fn copy_into(ctx: &Ctx, e: &PlanEntry, sink: &mut dyn FileSink, checkpoint: u64)
             hasher = Some(Hasher::new(ctx.opts.hash));
         }
     } else if sink.existing_len() > 0 {
-        sink.truncate_to(0).map_err(|x| ctx.classify_write(x, "truncate"))?;
+        sink.truncate_to(0)
+            .map_err(|x| ctx.classify_write(x, "truncate"))?;
     }
     let ranges = if ctx.opts.sparse {
-        ctx.reader.data_ranges(e.node).map_err(|x| ctx.classify_read(x))?
+        ctx.reader
+            .data_ranges(e.node)
+            .map_err(|x| ctx.classify_read(x))?
     } else {
         None
     };
@@ -289,14 +329,20 @@ fn copy_into(ctx: &Ctx, e: &PlanEntry, sink: &mut dyn FileSink, checkpoint: u64)
                         }
                         written_to = end;
                     }
-                    ctx.progress.bytes_done.fetch_add(n as u64, Ordering::Relaxed);
+                    ctx.progress
+                        .bytes_done
+                        .fetch_add(n as u64, Ordering::Relaxed);
                     // Periodic durable checkpoint for resume of large files.
                     if let Some(j) = ctx.journal {
-                        if written_to - last_checkpoint >= ctx.opts.checkpoint_bytes {
-                            if sink.checkpoint().is_ok() {
-                                j.record(&JournalRecord::Checkpoint { dest: e.dest.to_string(), offset: written_to });
-                                last_checkpoint = written_to;
-                            }
+                        if written_to - last_checkpoint >= ctx.opts.checkpoint_bytes
+                            && sink.checkpoint().is_ok()
+                        {
+                            j.record(&JournalRecord::Checkpoint {
+                                dest: e.dest.to_string(),
+                                key: jkey(&e.dest),
+                                offset: written_to,
+                            });
+                            last_checkpoint = written_to;
                         }
                     }
                     let _ = ptx.try_send(buf);
@@ -308,25 +354,37 @@ fn copy_into(ctx: &Ctx, e: &PlanEntry, sink: &mut dyn FileSink, checkpoint: u64)
     result?;
     if let Some((dest_prefix, ph)) = prefix_check {
         if ph.finalize_hex() != dest_prefix {
-            return Err(CopyErr::Failed(FsError::corrupt("resume: partial destination does not match source; restarting file")));
+            return Err(CopyErr::Failed(FsError::corrupt(
+                "resume: partial destination does not match source; restarting file",
+            )));
         }
     }
     // Fast: size check through read-back length; Verified/Strict: hash compare.
     let src_hash = hasher.map(|h| h.finalize_hex());
     match ctx.opts.verify {
         VerifyLevel::Fast => {
-            let mut rb = sink.read_back(false).map_err(|x| ctx.classify_write(x, "read back"))?;
-            let n = std::io::copy(&mut rb, &mut std::io::sink()).map_err(|x| ctx.classify_write(x, "read back"))?;
+            let mut rb = sink
+                .read_back(false)
+                .map_err(|x| ctx.classify_write(x, "read back"))?;
+            let n = std::io::copy(&mut rb, &mut std::io::sink())
+                .map_err(|x| ctx.classify_write(x, "read back"))?;
             if n != size {
-                return Err(CopyErr::Integrity(format!("destination size {n} != source size {size}")));
+                return Err(CopyErr::Integrity(format!(
+                    "destination size {n} != source size {size}"
+                )));
             }
         }
         VerifyLevel::Verified | VerifyLevel::Strict => {
             let cold = ctx.opts.verify == VerifyLevel::Strict;
-            let mut rb = sink.read_back(cold).map_err(|x| ctx.classify_write(x, "read back"))?;
-            let (dh, n) = fsbridge_integrity::hash_reader(ctx.opts.hash, &mut rb).map_err(|x| ctx.classify_write(x, "read back"))?;
+            let mut rb = sink
+                .read_back(cold)
+                .map_err(|x| ctx.classify_write(x, "read back"))?;
+            let (dh, n) = fsbridge_integrity::hash_reader(ctx.opts.hash, &mut rb)
+                .map_err(|x| ctx.classify_write(x, "read back"))?;
             if n != size {
-                return Err(CopyErr::Integrity(format!("destination size {n} != source size {size}")));
+                return Err(CopyErr::Integrity(format!(
+                    "destination size {n} != source size {size}"
+                )));
             }
             if Some(&dh) != src_hash.as_ref() {
                 return Err(CopyErr::Integrity(format!(
@@ -340,14 +398,22 @@ fn copy_into(ctx: &Ctx, e: &PlanEntry, sink: &mut dyn FileSink, checkpoint: u64)
 }
 
 fn apply_meta(ctx: &Ctx, e: &PlanEntry) -> Vec<String> {
-    let mut notes = match ctx.writer.apply_metadata(&e.dest, &e.md, ctx.opts.preserve_owner) {
+    let mut notes = match ctx
+        .writer
+        .apply_metadata(&e.dest, &e.md, ctx.opts.preserve_owner)
+    {
         Ok(n) => n,
         Err(err) => vec![format!("metadata not applied: {err}")],
     };
-    if ctx.writer.capabilities().extended_attributes.is_available() && e.md.file_type != FileType::Symlink {
+    if ctx.writer.capabilities().extended_attributes.is_available()
+        && e.md.file_type != FileType::Symlink
+    {
         for x in &e.xattrs {
             if !xattr_applicable(&x.name, &ctx.actx) {
-                notes.push(format!("xattr {} not applied (requires privileges)", x.name));
+                notes.push(format!(
+                    "xattr {} not applied (requires privileges)",
+                    x.name
+                ));
                 continue;
             }
             if let Err(err) = ctx.writer.set_xattr(&e.dest, x) {
@@ -361,7 +427,10 @@ fn apply_meta(ctx: &Ctx, e: &PlanEntry) -> Vec<String> {
 
 /// Strict mode: re-read destination metadata and compare what is representable.
 fn strict_check(ctx: &Ctx, e: &PlanEntry) -> Result<(), String> {
-    let d = ctx.writer.read_metadata(&e.dest).map_err(|x| x.to_string())?;
+    let d = ctx
+        .writer
+        .read_metadata(&e.dest)
+        .map_err(|x| x.to_string())?;
     if d.file_type != e.md.file_type {
         return Err(format!("type {:?} != {:?}", d.file_type, e.md.file_type));
     }
@@ -370,7 +439,11 @@ fn strict_check(ctx: &Ctx, e: &PlanEntry) -> Result<(), String> {
     }
     if ctx.dest_posix && e.md.file_type != FileType::Symlink {
         if let (Some(a), Some(b)) = (e.md.mode, d.mode) {
-            let expect = if ctx.opts.preserve_owner && ctx.writer.capabilities().ownership { a } else { a & !0o6000 };
+            let expect = if ctx.opts.preserve_owner && ctx.writer.capabilities().ownership {
+                a
+            } else {
+                a & !0o6000
+            };
             if expect != b {
                 return Err(format!("mode {b:04o} != {expect:04o}"));
             }
@@ -381,9 +454,15 @@ fn strict_check(ctx: &Ctx, e: &PlanEntry) -> Result<(), String> {
             return Err(format!("mtime {} != {}", b.to_rfc3339(), a.to_rfc3339()));
         }
     }
-    if ctx.writer.capabilities().extended_attributes.is_available() && e.md.file_type != FileType::Symlink {
+    if ctx.writer.capabilities().extended_attributes.is_available()
+        && e.md.file_type != FileType::Symlink
+    {
         let got = ctx.writer.read_xattrs(&e.dest).map_err(|x| x.to_string())?;
-        for x in e.xattrs.iter().filter(|x| xattr_applicable(&x.name, &ctx.actx)) {
+        for x in e
+            .xattrs
+            .iter()
+            .filter(|x| xattr_applicable(&x.name, &ctx.actx))
+        {
             match got.iter().find(|g| g.name == x.name) {
                 Some(g) if g.value == x.value => {}
                 _ => return Err(format!("xattr {} missing or different", x.name)),
@@ -428,7 +507,8 @@ pub fn execute(
     resume: &ResumeState,
     labels: &Labels,
 ) -> TransferReport {
-    let started = fsbridge_core::Timestamp::from_system_time(std::time::SystemTime::now()).to_rfc3339();
+    let started =
+        fsbridge_core::Timestamp::from_system_time(std::time::SystemTime::now()).to_rfc3339();
     let t0 = Instant::now();
     let dcaps = writer.capabilities();
     let ctx = Ctx {
@@ -447,9 +527,15 @@ pub fn execute(
     };
     let n = plan.entries.len();
     let outcomes: Vec<Mutex<Option<EntryOutcome>>> = (0..n).map(|_| Mutex::new(None)).collect();
-    let set = |i: usize, o: EntryOutcome| *outcomes[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(o);
-    progress.bytes_total.store(plan.bytes_total, Ordering::Relaxed);
-    progress.files_total.store(plan.files + plan.hard_links, Ordering::Relaxed);
+    let set = |i: usize, o: EntryOutcome| {
+        *outcomes[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(o)
+    };
+    progress
+        .bytes_total
+        .store(plan.bytes_total, Ordering::Relaxed);
+    progress
+        .files_total
+        .store(plan.files + plan.hard_links, Ordering::Relaxed);
 
     let mut status_override = None;
     if !plan.blocking.is_empty() {
@@ -508,7 +594,10 @@ pub fn execute(
                     let e = &plan.entries[i];
                     let o = run_file(&ctx, e);
                     progress.files_done.fetch_add(1, Ordering::Relaxed);
-                    if matches!(o.status, OutcomeStatus::Failed | OutcomeStatus::IntegrityFailed) {
+                    if matches!(
+                        o.status,
+                        OutcomeStatus::Failed | OutcomeStatus::IntegrityFailed
+                    ) {
                         progress.errors.fetch_add(1, Ordering::Relaxed);
                     }
                     set(i, o);
@@ -524,7 +613,9 @@ pub fn execute(
                 Action::Symlink { .. } => {
                     let mut o = outcome(e, OutcomeStatus::Ok);
                     let t = e.link_target.as_deref().unwrap_or_default();
-                    if writer.exists(&e.dest).ok().flatten().is_some() && ctx.resume.done.contains_key(&e.dest.to_string()) {
+                    if writer.exists(&e.dest).ok().flatten().is_some()
+                        && ctx.resume.done.contains_key(&jkey(&e.dest))
+                    {
                         o.status = OutcomeStatus::AlreadyDone;
                         set(i, o);
                         continue;
@@ -536,7 +627,13 @@ pub fn execute(
                             }
                             o.notes.extend(apply_meta(&ctx, e));
                             if let Some(j) = journal {
-                                j.record(&JournalRecord::Done { dest: e.dest.to_string(), src_hex: hex(&e.src.to_bytes()), size: 0, hash: None });
+                                j.record(&JournalRecord::Done {
+                                    dest: e.dest.to_string(),
+                                    key: jkey(&e.dest),
+                                    src_hex: hex(&e.src.to_bytes()),
+                                    size: 0,
+                                    hash: None,
+                                });
                             }
                             set(i, o)
                         }
@@ -563,24 +660,36 @@ pub fn execute(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .as_ref()
-                        .is_some_and(|o| matches!(o.status, OutcomeStatus::Ok | OutcomeStatus::AlreadyDone));
+                        .is_some_and(|o| {
+                            matches!(o.status, OutcomeStatus::Ok | OutcomeStatus::AlreadyDone)
+                        });
                     let mut o = outcome(e, OutcomeStatus::Ok);
-                    if ctx.resume.done.contains_key(&e.dest.to_string()) && writer.exists(&e.dest).ok().flatten().is_some() {
+                    if ctx.resume.done.contains_key(&jkey(&e.dest))
+                        && writer.exists(&e.dest).ok().flatten().is_some()
+                    {
                         o.status = OutcomeStatus::AlreadyDone;
                     } else if first_ok {
                         match writer.hard_link(&plan.entries[*of].dest, &e.dest) {
                             Ok(()) => {
                                 if let Some(j) = journal {
-                                    j.record(&JournalRecord::Done { dest: e.dest.to_string(), src_hex: hex(&e.src.to_bytes()), size: e.md.size, hash: None });
+                                    j.record(&JournalRecord::Done {
+                                        dest: e.dest.to_string(),
+                                        key: jkey(&e.dest),
+                                        src_hex: hex(&e.src.to_bytes()),
+                                        size: e.md.size,
+                                        hash: None,
+                                    });
                                 }
                             }
                             Err(err) => {
-                                o.notes.push(format!("hard link failed ({err}); copied instead"));
+                                o.notes
+                                    .push(format!("hard link failed ({err}); copied instead"));
                                 o = run_file_with(&ctx, e, o);
                             }
                         }
                     } else {
-                        o.notes.push("first link was not transferred; copied independently".into());
+                        o.notes
+                            .push("first link was not transferred; copied independently".into());
                         o = run_file_with(&ctx, e, o);
                     }
                     progress.files_done.fetch_add(1, Ordering::Relaxed);
@@ -610,7 +719,10 @@ pub fn execute(
             Ok(p) => sidecar_path = Some(p),
             Err(err) => {
                 let reason = format!("sidecar manifest could not be written: {err}");
-                ctx.abort_reason.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(reason);
+                ctx.abort_reason
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert(reason);
             }
         }
     }
@@ -630,7 +742,11 @@ pub fn execute(
     let count = |s: OutcomeStatus| entries.iter().filter(|o| o.status == s).count() as u64;
     let failed = count(OutcomeStatus::Failed);
     let integ = count(OutcomeStatus::IntegrityFailed);
-    let abort = ctx.abort_reason.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let abort = ctx
+        .abort_reason
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let status = if let Some(s) = status_override {
         s
     } else if progress.is_cancelled() {
@@ -645,7 +761,9 @@ pub fn execute(
     let dur = t0.elapsed().as_secs_f64();
     let copied = progress.bytes_done.load(Ordering::Relaxed);
     if let Some(j) = journal {
-        j.record(&JournalRecord::Finished { status: format!("{status:?}").to_lowercase() });
+        j.record(&JournalRecord::Finished {
+            status: format!("{status:?}").to_lowercase(),
+        });
         j.flush();
     }
     TransferReport {
@@ -653,11 +771,18 @@ pub fn execute(
         source: labels.source.clone(),
         destination: labels.destination.clone(),
         status,
-        reason: abort.or_else(|| (status == TransferStatus::Refused).then(|| format!("{} blocking issue(s)", plan.blocking.len()))),
+        reason: abort.or_else(|| {
+            (status == TransferStatus::Refused)
+                .then(|| format!("{} blocking issue(s)", plan.blocking.len()))
+        }),
         options: opts.clone(),
         started,
         duration_s: dur,
-        throughput_mib_s: if dur > 0.0 { copied as f64 / dur / 1048576.0 } else { 0.0 },
+        throughput_mib_s: if dur > 0.0 {
+            copied as f64 / dur / 1048576.0
+        } else {
+            0.0
+        },
         totals: Totals {
             files: plan.files,
             dirs: plan.dirs,
@@ -681,14 +806,16 @@ fn run_file(ctx: &Ctx, e: &PlanEntry) -> EntryOutcome {
 }
 
 fn run_file_with(ctx: &Ctx, e: &PlanEntry, mut o: EntryOutcome) -> EntryOutcome {
-    let key = e.dest.to_string();
+    let key = jkey(&e.dest);
     // Resume: already completed by a previous run?
     if let Some((size, hash)) = ctx.resume.done.get(&key) {
         if let Ok(Some(d)) = ctx.writer.exists(&e.dest) {
             if d.size == *size && *size == e.md.size {
                 o.status = OutcomeStatus::AlreadyDone;
                 o.hash = hash.clone();
-                ctx.progress.bytes_done.fetch_add(e.md.size, Ordering::Relaxed);
+                ctx.progress
+                    .bytes_done
+                    .fetch_add(e.md.size, Ordering::Relaxed);
                 return o;
             }
         }
@@ -714,19 +841,35 @@ fn run_file_with(ctx: &Ctx, e: &PlanEntry, mut o: EntryOutcome) -> EntryOutcome 
             }
             if let Some(j) = ctx.journal {
                 if o.status == OutcomeStatus::Ok {
-                    j.record(&JournalRecord::Done { dest: key, src_hex: hex(&e.src.to_bytes()), size: e.md.size, hash });
+                    j.record(&JournalRecord::Done {
+                        dest: e.dest.to_string(),
+                        key,
+                        src_hex: hex(&e.src.to_bytes()),
+                        size: e.md.size,
+                        hash,
+                    });
                 }
             }
         }
         Err(CopyErr::Failed(err)) => {
             if let Some(j) = ctx.journal {
-                j.record(&JournalRecord::Failed { dest: key, code: err.code().into(), message: err.to_string() });
+                j.record(&JournalRecord::Failed {
+                    dest: e.dest.to_string(),
+                    key,
+                    code: err.code().into(),
+                    message: err.to_string(),
+                });
             }
             o = fail(o, &err);
         }
         Err(CopyErr::Integrity(m)) => {
             if let Some(j) = ctx.journal {
-                j.record(&JournalRecord::Failed { dest: key, code: "integrity".into(), message: m.clone() });
+                j.record(&JournalRecord::Failed {
+                    dest: e.dest.to_string(),
+                    key,
+                    code: "integrity".into(),
+                    message: m.clone(),
+                });
             }
             o.status = OutcomeStatus::IntegrityFailed;
             o.error_code = Some("integrity".into());
@@ -740,9 +883,22 @@ fn run_file_with(ctx: &Ctx, e: &PlanEntry, mut o: EntryOutcome) -> EntryOutcome 
     o
 }
 
-fn write_sidecar(writer: &dyn FilesystemWriter, plan: &Plan, labels: &Labels, id: Option<&str>) -> Result<String, FsError> {
-    let root = plan.entries.first().map(|e| e.dest.clone()).unwrap_or_default();
-    let mut sc = Sidecar::new(labels.source.clone(), labels.source_fs.clone(), labels.destination_fs.clone());
+fn write_sidecar(
+    writer: &dyn FilesystemWriter,
+    plan: &Plan,
+    labels: &Labels,
+    id: Option<&str>,
+) -> Result<String, FsError> {
+    let root = plan
+        .entries
+        .first()
+        .map(|e| e.dest.clone())
+        .unwrap_or_default();
+    let mut sc = Sidecar::new(
+        labels.source.clone(),
+        labels.source_fs.clone(),
+        labels.destination_fs.clone(),
+    );
     for e in &plan.entries {
         if matches!(e.action, Action::Error { .. }) {
             continue;
@@ -757,13 +913,29 @@ fn write_sidecar(writer: &dyn FilesystemWriter, plan: &Plan, labels: &Labels, id
             xattrs: e.xattrs.clone(),
             symlink_target_hex: e.link_target.as_ref().map(|t| hex(t)),
             hard_link_of: match e.action {
-                Action::HardLink { of } => Some(plan.entries[of].dest.strip_prefix(&root).unwrap_or_default().to_string()),
+                Action::HardLink { of } => Some(
+                    plan.entries[of]
+                        .dest
+                        .strip_prefix(&root)
+                        .unwrap_or_default()
+                        .to_string(),
+                ),
                 _ => e.md.file_id.and_then(|fid| {
                     plan.entries
                         .iter()
-                        .position(|x| x.md.file_id == Some(fid) && x.md.file_type == FileType::Regular && e.md.nlink.unwrap_or(1) > 1)
+                        .position(|x| {
+                            x.md.file_id == Some(fid)
+                                && x.md.file_type == FileType::Regular
+                                && e.md.nlink.unwrap_or(1) > 1
+                        })
                         .filter(|&p| plan.entries[p].src != e.src)
-                        .map(|p| plan.entries[p].dest.strip_prefix(&root).unwrap_or_default().to_string())
+                        .map(|p| {
+                            plan.entries[p]
+                                .dest
+                                .strip_prefix(&root)
+                                .unwrap_or_default()
+                                .to_string()
+                        })
                 }),
             },
             not_created: matches!(e.action, Action::Skip { .. }),
@@ -782,9 +954,16 @@ fn write_sidecar(writer: &dyn FilesystemWriter, plan: &Plan, labels: &Labels, id
         None => "metadata-v1.json".to_string(),
     };
     let path = scdir.join(&fsbridge_core::FsName::new(name).unwrap());
-    let mut sink = writer.create_file(&path, &WriteOptions { durable: true, ..Default::default() })?;
+    let mut sink = writer.create_file(
+        &path,
+        &WriteOptions {
+            durable: true,
+            ..Default::default()
+        },
+    )?;
     let data = serde_json::to_vec_pretty(&sc).map_err(|e| FsError::io("sidecar", e.into()))?;
-    sink.write_all(&data).map_err(|e| FsError::io("sidecar", e))?;
+    sink.write_all(&data)
+        .map_err(|e| FsError::io("sidecar", e))?;
     sink.commit()?;
     Ok(path.to_string())
 }
@@ -803,21 +982,26 @@ pub fn verify_transfer(
     let state = ResumeState::from_records(records);
     let mut srcmap = std::collections::HashMap::new();
     for r in records {
-        if let JournalRecord::Done { dest, src_hex, .. } = r {
-            srcmap.insert(dest.clone(), src_hex.clone());
+        if let JournalRecord::Done { key, src_hex, .. } = r {
+            srcmap.insert(key.clone(), src_hex.clone());
         }
     }
     let mut keys: Vec<_> = state.done.keys().cloned().collect();
     keys.sort();
     for dest in keys {
+        let dest_bytes = fsbridge_metadata::sidecar::unhex(&dest).unwrap_or_default();
+        let dest_path = VPath::parse_bytes(&dest_bytes).unwrap_or_default();
         if progress.is_cancelled() {
             break;
         }
         let (size, jhash) = state.done[&dest].clone();
-        let src = srcmap.get(&dest).and_then(|h| fsbridge_metadata::sidecar::unhex(h)).unwrap_or_default();
+        let src = srcmap
+            .get(&dest)
+            .and_then(|h| fsbridge_metadata::sidecar::unhex(h))
+            .unwrap_or_default();
         let mut o = EntryOutcome {
             source: String::from_utf8_lossy(&src).into_owned(),
-            destination: dest.clone(),
+            destination: dest_path.to_string(),
             kind: "file".into(),
             status: OutcomeStatus::Ok,
             error_code: None,
@@ -846,14 +1030,17 @@ pub fn verify_transfer(
                 off += k as u64;
             }
             let sh = h.finalize_hex();
-            let mut rd = writer.open_read(&VPath::parse(&dest)?)?;
-            let (dh, _) = fsbridge_integrity::hash_reader(algo, &mut rd).map_err(|e| FsError::io(dest.clone(), e))?;
+            let mut rd = writer.open_read(&dest_path)?;
+            let (dh, _) = fsbridge_integrity::hash_reader(algo, &mut rd)
+                .map_err(|e| FsError::io(dest_path.to_string(), e))?;
             if sh != dh {
                 return Err(FsError::corrupt(format!("source {sh} != destination {dh}")));
             }
             if let Some(j) = &jhash {
                 if *j != sh {
-                    return Err(FsError::corrupt(format!("journal hash {j} != current {sh}")));
+                    return Err(FsError::corrupt(format!(
+                        "journal hash {j} != current {sh}"
+                    )));
                 }
             }
             Ok(Some(sh))
@@ -865,7 +1052,11 @@ pub fn verify_transfer(
                 }
             }
             Err(e) => {
-                o.status = if e.code() == "corrupt" { OutcomeStatus::IntegrityFailed } else { OutcomeStatus::Failed };
+                o.status = if e.code() == "corrupt" {
+                    OutcomeStatus::IntegrityFailed
+                } else {
+                    OutcomeStatus::Failed
+                };
                 o.error_code = Some(e.code().into());
                 o.error = Some(e.to_string());
             }

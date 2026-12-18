@@ -6,7 +6,9 @@ use fsbridge_core::{
     FileType, FilesystemReader, FilesystemWriter, FsError, FsName, Metadata, NodeId, ReaderExt,
     VPath, Xattr,
 };
-use fsbridge_metadata::{analyse_entry, is_blocking, names, negotiate, ApplyContext, Issue, Policy, Severity};
+use fsbridge_metadata::{
+    analyse_entry, is_blocking, names, negotiate, ApplyContext, Issue, Policy, Severity,
+};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -15,13 +17,22 @@ use std::collections::{HashMap, HashSet};
 pub enum Action {
     CreateDir,
     CopyFile,
-    Symlink { target_hex: String },
+    Symlink {
+        target_hex: String,
+    },
     /// Hard link to the destination of plan entry `of`.
-    HardLink { of: usize },
+    HardLink {
+        of: usize,
+    },
     Special,
-    Skip { reason: String },
+    Skip {
+        reason: String,
+    },
     /// Source entry could not be read during planning.
-    Error { code: String, message: String },
+    Error {
+        code: String,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -108,7 +119,8 @@ pub fn build_plan(
         let xattrs = match reader.xattrs(node) {
             Ok(x) => x,
             Err(e) => {
-                plan.entries.push(err_entry(src.clone(), node, dest, md, &e));
+                plan.entries
+                    .push(err_entry(src.clone(), node, dest, md, &e));
                 plan.errors += 1;
                 continue;
             }
@@ -118,9 +130,15 @@ pub fn build_plan(
         let action = match md.file_type {
             FileType::Directory => {
                 if !visited_dirs.insert(node) {
-                    Action::Error { code: "corrupt".into(), message: "directory cycle detected".into() }
+                    Action::Error {
+                        code: "corrupt".into(),
+                        message: "directory cycle detected".into(),
+                    }
                 } else if depth >= MAX_DEPTH {
-                    Action::Error { code: "corrupt".into(), message: "directory nesting too deep".into() }
+                    Action::Error {
+                        code: "corrupt".into(),
+                        message: "directory nesting too deep".into(),
+                    }
                 } else {
                     Action::CreateDir
                 }
@@ -149,19 +167,35 @@ pub fn build_plan(
             FileType::Symlink => match reader.read_link(node) {
                 Ok(t) => {
                     let a = if dst_caps.symlinks.is_available() {
-                        Action::Symlink { target_hex: fsbridge_metadata::sidecar::hex(&t) }
+                        Action::Symlink {
+                            target_hex: fsbridge_metadata::sidecar::hex(&t),
+                        }
                     } else {
-                        Action::Skip { reason: "symlinks not supported by destination".into() }
+                        Action::Skip {
+                            reason: "symlinks not supported by destination".into(),
+                        }
                     };
                     link_target = Some(t);
                     a
                 }
-                Err(e) => Action::Error { code: e.code().into(), message: e.to_string() },
+                Err(e) => Action::Error {
+                    code: e.code().into(),
+                    message: e.to_string(),
+                },
             },
             FileType::Fifo => Action::Special,
-            _ => Action::Skip { reason: format!("{:?} is not transferred", md.file_type) },
+            _ => Action::Skip {
+                reason: format!("{:?} is not transferred", md.file_type),
+            },
         };
-        let mut issues = analyse_entry(&md, &xattrs, extra_link, &dst_caps, &ctx, opts.preserve_owner);
+        let mut issues = analyse_entry(
+            &md,
+            &xattrs,
+            extra_link,
+            &dst_caps,
+            &ctx,
+            opts.preserve_owner,
+        );
         let mut entry_dest = dest.clone();
         let mut action = action;
         let mut renamed = false;
@@ -179,27 +213,49 @@ pub fn build_plan(
                                 "{:?} -> {:?} ({})",
                                 name.to_string_lossy(),
                                 t.to_string_lossy(),
-                                problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ")
+                                problems
+                                    .iter()
+                                    .map(|p| p.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
                             ),
                         });
                         new_name = t;
                         renamed = true;
                     }
-                    None => issues.push(Issue { field: "name".into(), severity: Severity::Loss, detail: "name cannot be represented".into() }),
+                    None => issues.push(Issue {
+                        field: "name".into(),
+                        severity: Severity::Loss,
+                        detail: "name cannot be represented".into(),
+                    }),
                 }
             }
             let keys = dir_keys.entry(parent.clone()).or_default();
             let mut key = names::collision_key(&new_name, &dst_caps.names);
             if let Some(other) = keys.get(&key) {
-                let msg = format!("{:?} collides with {:?} at destination", new_name.to_string_lossy(), other.to_string_lossy());
+                let msg = format!(
+                    "{:?} collides with {:?} at destination",
+                    new_name.to_string_lossy(),
+                    other.to_string_lossy()
+                );
                 match opts.on_collision {
                     OnCollision::Fail => {
                         plan.blocking.push(format!("{src}: {msg}"));
-                        issues.push(Issue { field: "name".into(), severity: Severity::Loss, detail: msg });
+                        issues.push(Issue {
+                            field: "name".into(),
+                            severity: Severity::Loss,
+                            detail: msg,
+                        });
                     }
                     OnCollision::Skip => {
-                        action = Action::Skip { reason: msg.clone() };
-                        issues.push(Issue { field: "name".into(), severity: Severity::Loss, detail: msg });
+                        action = Action::Skip {
+                            reason: msg.clone(),
+                        };
+                        issues.push(Issue {
+                            field: "name".into(),
+                            severity: Severity::Loss,
+                            detail: msg,
+                        });
                     }
                     OnCollision::Rename => {
                         let mut n = 1;
@@ -207,7 +263,14 @@ pub fn build_plan(
                             let cand = names::dedupe(&new_name, n);
                             let k = names::collision_key(&cand, &dst_caps.names);
                             if !keys.contains_key(&k) {
-                                issues.push(Issue { field: "name".into(), severity: Severity::Transformed, detail: format!("{msg}; renamed to {:?}", cand.to_string_lossy()) });
+                                issues.push(Issue {
+                                    field: "name".into(),
+                                    severity: Severity::Transformed,
+                                    detail: format!(
+                                        "{msg}; renamed to {:?}",
+                                        cand.to_string_lossy()
+                                    ),
+                                });
                                 new_name = cand;
                                 key = k;
                                 renamed = true;
@@ -226,22 +289,31 @@ pub fn build_plan(
             if let Some(existing) = writer.exists(&entry_dest)? {
                 let ok = match md.file_type {
                     FileType::Directory => existing.is_dir(),
-                    _ => resume_done.contains(&entry_dest.to_string()),
+                    _ => resume_done.contains(&crate::journal::key(&entry_dest)),
                 };
-                if !ok && !resume_done.contains(&entry_dest.to_string()) {
+                if !ok && !resume_done.contains(&crate::journal::key(&entry_dest)) {
                     let msg = format!("{entry_dest} already exists at destination");
                     match opts.on_collision {
                         OnCollision::Fail => plan.blocking.push(format!("{src}: {msg}")),
-                        OnCollision::Skip | OnCollision::Rename => action = Action::Skip { reason: msg.clone() },
+                        OnCollision::Skip | OnCollision::Rename => {
+                            action = Action::Skip {
+                                reason: msg.clone(),
+                            }
+                        }
                     }
-                    issues.push(Issue { field: "name".into(), severity: Severity::Loss, detail: msg });
+                    issues.push(Issue {
+                        field: "name".into(),
+                        severity: Severity::Loss,
+                        detail: msg,
+                    });
                 }
             }
         }
         if opts.policy == Policy::Strict {
             for i in &issues {
                 if is_blocking(Policy::Strict, i) {
-                    plan.blocking.push(format!("{src}: [{}] {}", i.field, i.detail));
+                    plan.blocking
+                        .push(format!("{src}: [{}] {}", i.field, i.detail));
                 }
             }
         }
@@ -279,7 +351,13 @@ pub fn build_plan(
                         match reader.metadata(c.node) {
                             Ok(cmd) => stack.push((cs, c.node, cd, cmd, depth + 1)),
                             Err(e) => {
-                                plan.entries.push(err_entry(cs, c.node, cd, Metadata::new(FileType::Unknown, 0), &e));
+                                plan.entries.push(err_entry(
+                                    cs,
+                                    c.node,
+                                    cd,
+                                    Metadata::new(FileType::Unknown, 0),
+                                    &e,
+                                ));
                                 plan.errors += 1;
                             }
                         }
@@ -287,7 +365,10 @@ pub fn build_plan(
                 }
                 Err(e) => {
                     let last = plan.entries.last_mut().unwrap();
-                    last.action = Action::Error { code: e.code().into(), message: format!("cannot list directory: {e}") };
+                    last.action = Action::Error {
+                        code: e.code().into(),
+                        message: format!("cannot list directory: {e}"),
+                    };
                     plan.dirs -= 1;
                     plan.errors += 1;
                 }
@@ -299,12 +380,14 @@ pub fn build_plan(
             let resumed: u64 = plan
                 .entries
                 .iter()
-                .filter(|e| resume_done.contains(&e.dest.to_string()))
+                .filter(|e| resume_done.contains(&crate::journal::key(&e.dest)))
                 .map(|e| e.md.size)
                 .sum();
             let need = plan.bytes_total.saturating_sub(resumed);
             if need > avail {
-                plan.blocking.push(format!("insufficient space: need {need} bytes, {avail} available"));
+                plan.blocking.push(format!(
+                    "insufficient space: need {need} bytes, {avail} available"
+                ));
             }
         }
     }
@@ -319,7 +402,10 @@ fn err_entry(src: VPath, node: NodeId, dest: VPath, md: Metadata, e: &FsError) -
         md,
         xattrs: vec![],
         link_target: None,
-        action: Action::Error { code: e.code().into(), message: e.to_string() },
+        action: Action::Error {
+            code: e.code().into(),
+            message: e.to_string(),
+        },
         issues: vec![],
         renamed: false,
     }

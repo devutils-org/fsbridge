@@ -15,7 +15,11 @@ pub fn run(cmd: &Cmd, out: &Out) -> R {
         Cmd::Scan => scan(out),
         Cmd::Probe { device } => probe(device, out),
         Cmd::Info { location } => info(location, out),
-        Cmd::Ls { location, long, recursive } => ls(location, *long, *recursive, out),
+        Cmd::Ls {
+            location,
+            long,
+            recursive,
+        } => ls(location, *long, *recursive, out),
         Cmd::Stat { location, follow } => stat(location, *follow, out),
         Cmd::Cat { location } => cat(location),
         Cmd::Hash { location, algo } => hash(location, algo, out),
@@ -24,12 +28,22 @@ pub fn run(cmd: &Cmd, out: &Out) -> R {
         Cmd::Verify { id } => copy::verify(id, out),
         Cmd::Transfers => copy::list(out),
         Cmd::Capabilities { destination } => capabilities(destination.as_deref(), out),
-        Cmd::Compare { a, b, no_mode, mtime_granularity } => compare(a, b, !*no_mode, *mtime_granularity, out),
+        Cmd::Compare {
+            a,
+            b,
+            no_mode,
+            mtime_granularity,
+        } => compare(a, b, !*no_mode, *mtime_granularity, out),
         Cmd::RestoreMetadata(a) => restore::restore(a, out),
         Cmd::Doctor => doctor(out),
         Cmd::Completions { shell } => {
             use clap::CommandFactory;
-            clap_complete::generate(*shell, &mut crate::Cli::command(), "fsbridge", &mut std::io::stdout());
+            clap_complete::generate(
+                *shell,
+                &mut crate::Cli::command(),
+                "fsbridge",
+                &mut std::io::stdout(),
+            );
             Ok(exit::OK)
         }
     }
@@ -40,7 +54,10 @@ fn scan(out: &Out) -> R {
     if out.json {
         out.emit(&devs);
     } else {
-        out.line(format!("{:<16} {:>10} {:<6} {:<4} {:<24} PARTITIONS", "DEVICE", "SIZE", "BUS", "RM", "MODEL"));
+        out.line(format!(
+            "{:<16} {:>10} {:<6} {:<4} {:<24} PARTITIONS",
+            "DEVICE", "SIZE", "BUS", "RM", "MODEL"
+        ));
         for d in devs {
             out.line(format!(
                 "{:<16} {:>10} {:<6} {:<4} {:<24} {}",
@@ -64,8 +81,21 @@ fn probe(device: &str, out: &Out) -> R {
         return Ok(exit::OK);
     }
     out.line(format!("device:      {}", r.device));
-    out.line(format!("size:        {} ({} bytes), sector {}", human_size(r.size), r.size, r.sector_size));
-    out.line(format!("table:       {:?}{}", r.table.kind, r.table.disk_uuid.as_ref().map(|u| format!(" (disk id {u})")).unwrap_or_default()));
+    out.line(format!(
+        "size:        {} ({} bytes), sector {}",
+        human_size(r.size),
+        r.size,
+        r.sector_size
+    ));
+    out.line(format!(
+        "table:       {:?}{}",
+        r.table.kind,
+        r.table
+            .disk_uuid
+            .as_ref()
+            .map(|u| format!(" (disk id {u})"))
+            .unwrap_or_default()
+    ));
     for w in &r.table.warnings {
         out.line(format!("warning:     {w}"));
     }
@@ -126,7 +156,11 @@ fn info(location: &str, out: &Out) -> R {
     out.line(format!("uuid:        {}", i.uuid.unwrap_or_default()));
     out.line(format!("block size:  {}", i.block_size));
     if let (Some(t), Some(f)) = (i.total_bytes, i.free_bytes) {
-        out.line(format!("size:        {} ({} free)", human_size(t), human_size(f)));
+        out.line(format!(
+            "size:        {} ({} free)",
+            human_size(t),
+            human_size(f)
+        ));
     }
     if let (Some(t), Some(f)) = (i.total_inodes, i.free_inodes) {
         out.line(format!("inodes:      {t} ({f} free)"));
@@ -149,7 +183,8 @@ struct LsEntry {
 }
 
 fn fmt_time(t: Option<fsbridge_core::Timestamp>) -> String {
-    t.map(|t| t.to_rfc3339()[..19].replace('T', " ")).unwrap_or_else(|| "-".into())
+    t.map(|t| t.to_rfc3339()[..19].replace('T', " "))
+        .unwrap_or_else(|| "-".into())
 }
 
 fn ls(location: &str, long: bool, recursive: bool, out: &Out) -> R {
@@ -206,11 +241,33 @@ fn ls(location: &str, long: bool, recursive: bool, out: &Out) -> R {
     Ok(if errors > 0 { exit::PARTIAL } else { exit::OK })
 }
 
-fn print_entry(r: &dyn FilesystemReader, path: &VPath, node: NodeId, m: &Metadata, long: bool, out: &Out, json: &mut Vec<LsEntry>) {
-    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_else(|| "/".into());
-    let target = if m.is_symlink() { r.read_link(node).ok().map(|t| String::from_utf8_lossy(&t).into_owned()) } else { None };
+fn print_entry(
+    r: &dyn FilesystemReader,
+    path: &VPath,
+    node: NodeId,
+    m: &Metadata,
+    long: bool,
+    out: &Out,
+    json: &mut Vec<LsEntry>,
+) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| "/".into());
+    let target = if m.is_symlink() {
+        r.read_link(node)
+            .ok()
+            .map(|t| String::from_utf8_lossy(&t).into_owned())
+    } else {
+        None
+    };
     if out.json {
-        json.push(LsEntry { path: path.to_string(), name, md: m.clone(), link_target: target });
+        json.push(LsEntry {
+            path: path.to_string(),
+            name,
+            md: m.clone(),
+            link_target: target,
+        });
         return;
     }
     let shown = match (&target, m.is_dir()) {
@@ -239,8 +296,16 @@ fn stat(location: &str, follow: bool, out: &Out) -> R {
     let node = r.resolve(&p, follow)?;
     let m = r.metadata(node)?;
     let xattrs = r.xattrs(node).unwrap_or_default();
-    let target = if m.is_symlink() { r.read_link(node).ok() } else { None };
-    let ranges = if m.is_file() { r.data_ranges(node).ok().flatten() } else { None };
+    let target = if m.is_symlink() {
+        r.read_link(node).ok()
+    } else {
+        None
+    };
+    let ranges = if m.is_file() {
+        r.data_ranges(node).ok().flatten()
+    } else {
+        None
+    };
     if out.json {
         out.emit(&serde_json::json!({
             "path": p.to_string(),
@@ -252,20 +317,53 @@ fn stat(location: &str, follow: bool, out: &Out) -> R {
         return Ok(exit::OK);
     }
     out.line(format!("  path: {p}"));
-    out.line(format!("  type: {:?}{}", m.file_type, target.map(|t| format!(" -> {}", String::from_utf8_lossy(&t))).unwrap_or_default()));
+    out.line(format!(
+        "  type: {:?}{}",
+        m.file_type,
+        target
+            .map(|t| format!(" -> {}", String::from_utf8_lossy(&t)))
+            .unwrap_or_default()
+    ));
     out.line(format!("  size: {} ({})", m.size, human_size(m.size)));
     if let Some(a) = m.allocated {
         out.line(format!(" alloc: {a} bytes on disk"));
     }
-    out.line(format!("  mode: {} ({})", m.mode.map(|x| format!("{x:04o}")).unwrap_or_else(|| "-".into()), m.mode_string()));
-    out.line(format!(" owner: uid={} gid={}", m.uid.map(|x| x.to_string()).unwrap_or("-".into()), m.gid.map(|x| x.to_string()).unwrap_or("-".into())));
-    out.line(format!(" links: {}  id: {}", m.nlink.unwrap_or(1), m.file_id.map(|x| x.to_string()).unwrap_or("-".into())));
-    for (n, t) in [("mtime", m.mtime), ("atime", m.atime), ("ctime", m.ctime), ("btime", m.btime)] {
-        out.line(format!(" {n}: {}", t.map(|t| t.to_rfc3339()).unwrap_or_else(|| "-".into())));
+    out.line(format!(
+        "  mode: {} ({})",
+        m.mode
+            .map(|x| format!("{x:04o}"))
+            .unwrap_or_else(|| "-".into()),
+        m.mode_string()
+    ));
+    out.line(format!(
+        " owner: uid={} gid={}",
+        m.uid.map(|x| x.to_string()).unwrap_or("-".into()),
+        m.gid.map(|x| x.to_string()).unwrap_or("-".into())
+    ));
+    out.line(format!(
+        " links: {}  id: {}",
+        m.nlink.unwrap_or(1),
+        m.file_id.map(|x| x.to_string()).unwrap_or("-".into())
+    ));
+    for (n, t) in [
+        ("mtime", m.mtime),
+        ("atime", m.atime),
+        ("ctime", m.ctime),
+        ("btime", m.btime),
+    ] {
+        out.line(format!(
+            " {n}: {}",
+            t.map(|t| t.to_rfc3339()).unwrap_or_else(|| "-".into())
+        ));
     }
     if let Some(r) = ranges {
         let data: u64 = r.iter().map(|x| x.1).sum();
-        out.line(format!("  data: {} range(s), {} bytes allocated{}", r.len(), data, if data < m.size { " (sparse)" } else { "" }));
+        out.line(format!(
+            "  data: {} range(s), {} bytes allocated{}",
+            r.len(),
+            data,
+            if data < m.size { " (sparse)" } else { "" }
+        ));
     }
     for x in xattrs {
         let v = match std::str::from_utf8(&x.value) {
@@ -344,7 +442,11 @@ fn capabilities(dest: Option<&str>, out: &Out) -> R {
         out.emit(&caps);
         return Ok(exit::OK);
     }
-    let rows = caps[0].rows().into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    let rows = caps[0]
+        .rows()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect::<Vec<_>>();
     let mut header = format!("{:<20}", "capability");
     for c in &caps {
         header.push_str(&format!(" {:>9}", truncate(&c.filesystem, 9)));
@@ -377,7 +479,11 @@ fn truncate(s: &str, n: usize) -> String {
 }
 
 /// Walk a tree into a map rel-path -> (metadata, hash, link target).
-fn walk(r: &dyn FilesystemReader, root: &VPath) -> Result<std::collections::BTreeMap<String, (Metadata, Option<String>, Option<Vec<u8>>)>, CliError> {
+fn walk(
+    r: &dyn FilesystemReader,
+    root: &VPath,
+) -> Result<std::collections::BTreeMap<String, (Metadata, Option<String>, Option<Vec<u8>>)>, CliError>
+{
     let mut m = std::collections::BTreeMap::new();
     let rn = r.resolve(root, true)?;
     let mut stack = vec![(VPath::root(), rn)];
@@ -392,7 +498,8 @@ fn walk(r: &dyn FilesystemReader, root: &VPath) -> Result<std::collections::BTre
             let mut t = None;
             match md.file_type {
                 FileType::Regular => {
-                    let mut hs = fsbridge_integrity::Hasher::new(fsbridge_integrity::HashAlgo::Blake3);
+                    let mut hs =
+                        fsbridge_integrity::Hasher::new(fsbridge_integrity::HashAlgo::Blake3);
                     let mut buf = vec![0u8; 1 << 20];
                     let mut off = 0;
                     while off < md.size {
@@ -467,18 +574,37 @@ fn compare(a: &str, b: &str, mode: bool, gran: u64, out: &Out) -> R {
         out.emit(&serde_json::json!({"entries_a": ma.len(), "entries_b": mb.len(), "differences": diffs}));
     } else {
         for d in &diffs {
-            out.line(format!("{}: {}", d["path"].as_str().unwrap_or(""), d["diff"].as_str().unwrap_or("")));
+            out.line(format!(
+                "{}: {}",
+                d["path"].as_str().unwrap_or(""),
+                d["diff"].as_str().unwrap_or("")
+            ));
         }
-        out.line(format!("{} entries in A, {} in B, {} difference(s)", ma.len(), mb.len(), diffs.len()));
+        out.line(format!(
+            "{} entries in A, {} in B, {} difference(s)",
+            ma.len(),
+            mb.len(),
+            diffs.len()
+        ));
     }
-    Ok(if diffs.is_empty() { exit::OK } else { exit::PARTIAL })
+    Ok(if diffs.is_empty() {
+        exit::OK
+    } else {
+        exit::PARTIAL
+    })
 }
 
 fn doctor(out: &Out) -> R {
     let mut checks = Vec::new();
-    let mut add = |name: &str, ok: bool, detail: String| checks.push(serde_json::json!({"check": name, "ok": ok, "detail": detail}));
+    let mut add = |name: &str, ok: bool, detail: String| {
+        checks.push(serde_json::json!({"check": name, "ok": ok, "detail": detail}))
+    };
     add("version", true, env!("CARGO_PKG_VERSION").into());
-    add("platform", true, format!("{} {}", std::env::consts::OS, std::env::consts::ARCH));
+    add(
+        "platform",
+        true,
+        format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+    );
     let sd = fsbridge_transfer::state_dir();
     let writable = std::fs::create_dir_all(&sd).is_ok() && tempfile_in(&sd);
     add("state_dir", writable, sd.display().to_string());
@@ -486,25 +612,69 @@ fn doctor(out: &Out) -> R {
     {
         // SAFETY: no preconditions.
         let euid = unsafe { libc_geteuid() };
-        add("privileges", true, if euid == 0 { "root: ownership can be preserved; BE CAREFUL with devices".into() } else { format!("uid {euid}: ownership not preservable; raw devices need read permission") });
+        add(
+            "privileges",
+            true,
+            if euid == 0 {
+                "root: ownership can be preserved; BE CAREFUL with devices".into()
+            } else {
+                format!("uid {euid}: ownership not preservable; raw devices need read permission")
+            },
+        );
     }
     let fuse = std::path::Path::new("/dev/fuse").exists();
-    add("fuse", fuse, if fuse { "/dev/fuse present (mount integration not yet implemented)".into() } else { "no /dev/fuse".into() });
+    add(
+        "fuse",
+        fuse,
+        if fuse {
+            "/dev/fuse present (mount integration not yet implemented)".into()
+        } else {
+            "no /dev/fuse".into()
+        },
+    );
     match fsbridge_engine::scan::scan() {
-        Ok(d) => add("device_scan", true, format!("{} block device(s) visible", d.len())),
+        Ok(d) => add(
+            "device_scan",
+            true,
+            format!("{} block device(s) visible", d.len()),
+        ),
         Err(e) => add("device_scan", false, e),
     }
     let cwd = std::env::current_dir().unwrap_or_default();
     let c = fsbridge_native::probe_capabilities(&cwd);
-    add("cwd_destination", true, format!("{} case={:?} symlinks={} xattrs={} ts_granularity={}ns", c.filesystem, c.names.case, c.symlinks.symbol(), c.extended_attributes.symbol(), c.timestamp_granularity_ns));
+    add(
+        "cwd_destination",
+        true,
+        format!(
+            "{} case={:?} symlinks={} xattrs={} ts_granularity={}ns",
+            c.filesystem,
+            c.names.case,
+            c.symlinks.symbol(),
+            c.extended_attributes.symbol(),
+            c.timestamp_granularity_ns
+        ),
+    );
     if out.json {
         out.emit(&checks);
     } else {
         for c in &checks {
-            out.line(format!("[{}] {:<16} {}", if c["ok"].as_bool() == Some(true) { " ok " } else { "FAIL" }, c["check"].as_str().unwrap_or(""), c["detail"].as_str().unwrap_or("")));
+            out.line(format!(
+                "[{}] {:<16} {}",
+                if c["ok"].as_bool() == Some(true) {
+                    " ok "
+                } else {
+                    "FAIL"
+                },
+                c["check"].as_str().unwrap_or(""),
+                c["detail"].as_str().unwrap_or("")
+            ));
         }
     }
-    Ok(if checks.iter().all(|c| c["ok"].as_bool() == Some(true)) { exit::OK } else { exit::PARTIAL })
+    Ok(if checks.iter().all(|c| c["ok"].as_bool() == Some(true)) {
+        exit::OK
+    } else {
+        exit::PARTIAL
+    })
 }
 
 #[cfg(unix)]

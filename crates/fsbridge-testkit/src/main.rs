@@ -9,7 +9,11 @@ use fsbridge_testkit::{dataset, images, manifest};
 use std::path::PathBuf;
 
 fn arg<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(default)
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 fn main() {
@@ -23,12 +27,14 @@ fn main() {
                 big_file_mib: arg(&args, "--big-mib", 8),
                 ..Default::default()
             };
-            dataset::generate(&dir, &p).map(|notes| {
-                for n in notes {
-                    eprintln!("note: {n}");
-                }
-                println!("{}", serde_json::to_string_pretty(&p).unwrap());
-            }).map_err(|e| e.to_string())
+            dataset::generate(&dir, &p)
+                .map(|notes| {
+                    for n in notes {
+                        eprintln!("note: {n}");
+                    }
+                    println!("{}", serde_json::to_string_pretty(&p).unwrap());
+                })
+                .map_err(|e| e.to_string())
         }
         Some("manifest") => manifest::of_dir(&PathBuf::from(&args[2]))
             .map(|m| println!("{}", serde_json::to_string_pretty(&m).unwrap()))
@@ -52,8 +58,10 @@ fn main() {
             res
         }
         Some("compare") => {
-            let a: manifest::Manifest = serde_json::from_slice(&std::fs::read(&args[2]).unwrap()).unwrap();
-            let b: manifest::Manifest = serde_json::from_slice(&std::fs::read(&args[3]).unwrap()).unwrap();
+            let a: manifest::Manifest =
+                serde_json::from_slice(&std::fs::read(&args[2]).unwrap()).unwrap();
+            let b: manifest::Manifest =
+                serde_json::from_slice(&std::fs::read(&args[3]).unwrap()).unwrap();
             let o = manifest::CompareOptions {
                 mode: !args.contains(&"--no-mode".to_string()),
                 xattrs: !args.contains(&"--no-xattrs".to_string()),
@@ -64,7 +72,11 @@ fn main() {
             for x in &d {
                 println!("{x}");
             }
-            if d.is_empty() { Ok(()) } else { Err(format!("{} difference(s)", d.len())) }
+            if d.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("{} difference(s)", d.len()))
+            }
         }
         _ => Err("usage: fsbridge-lab gen|manifest|images|compare ...".into()),
     };

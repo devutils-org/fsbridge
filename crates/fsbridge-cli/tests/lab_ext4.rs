@@ -22,13 +22,22 @@ fn ext4_variants_match_reference() {
     for v in EXT4_VARIANTS {
         let img = build_image(&lab, v);
         let dev: DeviceRef = Arc::new(FileDevice::open(&img).unwrap());
-        let fs = fsbridge_ext4::Ext4Fs::open(dev).unwrap_or_else(|e| panic!("{}: open: {e}", v.name));
+        let fs =
+            fsbridge_ext4::Ext4Fs::open(dev).unwrap_or_else(|e| panic!("{}: open: {e}", v.name));
         let got = manifest_of_reader(&fs, &[b"lost+found"]);
         let expected = expected_for(&lab, v);
-        let opts = CompareOptions { owner: true, ..Default::default() };
+        let opts = CompareOptions {
+            owner: true,
+            ..Default::default()
+        };
         let diffs = compare(&expected, &got, &opts);
         // Report a per-variant summary even on success.
-        eprintln!("{:<20} entries={} diffs={}", v.name, got.entries.len(), diffs.len());
+        eprintln!(
+            "{:<20} entries={} diffs={}",
+            v.name,
+            got.entries.len(),
+            diffs.len()
+        );
         for d in diffs.iter().take(10) {
             eprintln!("    {d}");
         }
@@ -36,10 +45,17 @@ fn ext4_variants_match_reference() {
             failures.push(v.name);
         }
         // e2fsck must still consider the image clean (we never write to it).
-        let st = std::process::Command::new("e2fsck").arg("-fn").arg(&img).output().unwrap();
+        let st = std::process::Command::new("e2fsck")
+            .arg("-fn")
+            .arg(&img)
+            .output()
+            .unwrap();
         assert!(st.status.success(), "{}: e2fsck reports problems", v.name);
     }
-    assert!(failures.is_empty(), "variants with differences: {failures:?}");
+    assert!(
+        failures.is_empty(),
+        "variants with differences: {failures:?}"
+    );
 }
 
 #[test]
@@ -56,8 +72,14 @@ fn partitioned_images_gpt_and_mbr() {
         images::partitioned(&[&a, &b], table, &disk).unwrap();
         let rep = fsbridge_engine::probe_device(&disk).unwrap();
         assert_eq!(rep.partitions.len(), 2, "{table:?}");
-        assert_eq!(rep.partitions[0].filesystems[0].kind, fsbridge_probe::FsKind::Ext4);
-        assert_eq!(rep.partitions[1].filesystems[0].kind, fsbridge_probe::FsKind::Ext2);
+        assert_eq!(
+            rep.partitions[0].filesystems[0].kind,
+            fsbridge_probe::FsKind::Ext4
+        );
+        assert_eq!(
+            rep.partitions[1].filesystems[0].kind,
+            fsbridge_probe::FsKind::Ext2
+        );
         // Ambiguous without a partition index.
         assert!(fsbridge_engine::open_volume(&disk, None).is_err());
         for (i, expected_kind) in [(1u32, "ext4"), (2, "ext2")] {
@@ -65,7 +87,14 @@ fn partitioned_images_gpt_and_mbr() {
             assert_eq!(vol.reader.info().filesystem, expected_kind);
             let got = manifest_of_reader(vol.reader.as_ref(), &[b"lost+found"]);
             let exp = expected_for(&lab, &EXT4_VARIANTS[if i == 1 { 0 } else { 10 }]);
-            let d = compare(&exp, &got, &CompareOptions { owner: true, ..Default::default() });
+            let d = compare(
+                &exp,
+                &got,
+                &CompareOptions {
+                    owner: true,
+                    ..Default::default()
+                },
+            );
             assert!(d.is_empty(), "{table:?}@{i}: {d:?}");
         }
     }

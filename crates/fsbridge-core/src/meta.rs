@@ -312,12 +312,18 @@ mod tests {
 
     #[test]
     fn rfc3339() {
-        assert_eq!(Timestamp::new(0, 0).to_rfc3339(), "1970-01-01T00:00:00.000000000Z");
+        assert_eq!(
+            Timestamp::new(0, 0).to_rfc3339(),
+            "1970-01-01T00:00:00.000000000Z"
+        );
         assert_eq!(
             Timestamp::new(1_700_000_000, 5).to_rfc3339(),
             "2023-11-14T22:13:20.000000005Z"
         );
-        assert_eq!(Timestamp::new(-1, 0).to_rfc3339(), "1969-12-31T23:59:59.000000000Z");
+        assert_eq!(
+            Timestamp::new(-1, 0).to_rfc3339(),
+            "1969-12-31T23:59:59.000000000Z"
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Empirical capability probing of a destination directory.
 
 use crate::platform;
-use fsbridge_core::{caps::NameRules, CaseSensitivity, Capabilities, Support};
+use fsbridge_core::{caps::NameRules, Capabilities, CaseSensitivity, Support};
 use std::path::Path;
 
 pub fn detect_fs_type(dir: &Path) -> Option<String> {
@@ -41,8 +41,7 @@ pub fn probe_capabilities(dir: &Path) -> Capabilities {
         ok
     };
     let xattrs = created && platform::set_xattr(&base, "user.fsbridge.probe", b"1").is_ok();
-    let posix_mode = cfg!(unix)
-        && !matches!(fs.as_str(), "vfat" | "msdos" | "exfat");
+    let posix_mode = cfg!(unix) && !matches!(fs.as_str(), "vfat" | "msdos" | "exfat");
     #[cfg(unix)]
     let ownership = {
         // SAFETY: geteuid has no preconditions.
@@ -59,7 +58,11 @@ pub fn probe_capabilities(dir: &Path) -> Capabilities {
         notes.push("probe file could not be created: capabilities are guesses".into());
     }
 
-    let mut names = if matches!(fs.as_str(), "vfat" | "msdos" | "exfat" | "ntfs" | "ntfs3" | "fuseblk") || cfg!(windows) {
+    let mut names = if matches!(
+        fs.as_str(),
+        "vfat" | "msdos" | "exfat" | "ntfs" | "ntfs3" | "fuseblk"
+    ) || cfg!(windows)
+    {
         NameRules::windows()
     } else if cfg!(target_os = "macos") {
         NameRules::macos_apfs()
@@ -94,7 +97,11 @@ pub fn probe_capabilities(dir: &Path) -> Capabilities {
         } else {
             Support::No
         },
-        sparse_files: if cfg!(unix) { Support::Full } else { Support::partial("holes are written as zeros") },
+        sparse_files: if cfg!(unix) {
+            Support::Full
+        } else {
+            Support::partial("holes are written as zeros")
+        },
         compression: Support::NotApplicable,
         encryption: Support::NotApplicable,
         write: Support::Full,
@@ -105,7 +112,11 @@ pub fn probe_capabilities(dir: &Path) -> Capabilities {
         btime: cfg!(windows),
         timestamp_granularity_ns: granularity(&fs),
         dos_attributes: cfg!(windows),
-        max_file_size: if fs == "vfat" { Some(u32::MAX as u64) } else { None },
+        max_file_size: if fs == "vfat" {
+            Some(u32::MAX as u64)
+        } else {
+            None
+        },
         names,
         notes,
     }

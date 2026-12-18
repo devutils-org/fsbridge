@@ -83,7 +83,13 @@ pub fn of_dir(root: &Path) -> std::io::Result<Manifest> {
             } else {
                 None
             };
-            let link_target = if ft.is_symlink() { Some(path_key(&os_bytes(std::fs::read_link(e.path())?.as_os_str()))) } else { None };
+            let link_target = if ft.is_symlink() {
+                Some(path_key(&os_bytes(
+                    std::fs::read_link(e.path())?.as_os_str(),
+                )))
+            } else {
+                None
+            };
             #[allow(unused_mut)]
             let mut ent = Entry {
                 kind: kind.into(),
@@ -105,7 +111,10 @@ pub fn of_dir(root: &Path) -> std::io::Result<Manifest> {
                 ent.gid = Some(md.gid());
                 ent.mtime = Some((md.mtime(), md.mtime_nsec() as u32));
                 if ft.is_file() && md.nlink() > 1 {
-                    inodes.entry((md.dev(), md.ino())).or_default().push(key.clone());
+                    inodes
+                        .entry((md.dev(), md.ino()))
+                        .or_default()
+                        .push(key.clone());
                 }
                 ent.xattrs = list_xattrs(&e.path());
             }
@@ -138,7 +147,10 @@ fn list_xattrs(p: &Path) -> BTreeMap<String, String> {
     if n <= 0 {
         return out;
     }
-    for name in names[..n as usize].split(|&b| b == 0).filter(|s| !s.is_empty()) {
+    for name in names[..n as usize]
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+    {
         let s = String::from_utf8_lossy(name).into_owned();
         if !s.starts_with("user.") {
             continue; // security.selinux etc. are host-specific
@@ -148,7 +160,10 @@ fn list_xattrs(p: &Path) -> BTreeMap<String, String> {
         // SAFETY: buffer of given size.
         let k = unsafe { libc::lgetxattr(c.as_ptr(), cn.as_ptr(), v.as_mut_ptr().cast(), v.len()) };
         if k >= 0 {
-            out.insert(s, v[..k as usize].iter().map(|b| format!("{b:02x}")).collect());
+            out.insert(
+                s,
+                v[..k as usize].iter().map(|b| format!("{b:02x}")).collect(),
+            );
         }
     }
     out
@@ -175,7 +190,15 @@ pub struct CompareOptions {
 
 impl Default for CompareOptions {
     fn default() -> Self {
-        Self { mode: true, owner: false, mtime_granularity_ns: 1, xattrs: true, hard_links: true, dir_mtime: true, ignore: vec![] }
+        Self {
+            mode: true,
+            owner: false,
+            mtime_granularity_ns: 1,
+            xattrs: true,
+            hard_links: true,
+            dir_mtime: true,
+            ignore: vec![],
+        }
     }
 }
 
@@ -186,7 +209,11 @@ fn trunc(t: (i64, u32), g: u64) -> i128 {
 
 /// Differences between an expected and an actual manifest (empty = identical).
 pub fn compare(expected: &Manifest, actual: &Manifest, o: &CompareOptions) -> Vec<String> {
-    let ignored = |k: &str| o.ignore.iter().any(|p| k == p || k.starts_with(&format!("{p}/")));
+    let ignored = |k: &str| {
+        o.ignore
+            .iter()
+            .any(|p| k == p || k.starts_with(&format!("{p}/")))
+    };
     let mut diffs = Vec::new();
     for (k, e) in &expected.entries {
         if ignored(k) {
@@ -207,13 +234,23 @@ pub fn compare(expected: &Manifest, actual: &Manifest, o: &CompareOptions) -> Ve
             diffs.push(format!("{k}: content hash differs"));
         }
         if e.link_target != a.link_target {
-            diffs.push(format!("{k}: link target {:?} != {:?}", e.link_target, a.link_target));
+            diffs.push(format!(
+                "{k}: link target {:?} != {:?}",
+                e.link_target, a.link_target
+            ));
         }
         if o.mode && e.kind != "symlink" && e.mode != a.mode {
-            diffs.push(format!("{k}: mode {:?} != {:?}", e.mode.map(|m| format!("{m:o}")), a.mode.map(|m| format!("{m:o}"))));
+            diffs.push(format!(
+                "{k}: mode {:?} != {:?}",
+                e.mode.map(|m| format!("{m:o}")),
+                a.mode.map(|m| format!("{m:o}"))
+            ));
         }
         if o.owner && (e.uid != a.uid || e.gid != a.gid) {
-            diffs.push(format!("{k}: owner {:?}:{:?} != {:?}:{:?}", e.uid, e.gid, a.uid, a.gid));
+            diffs.push(format!(
+                "{k}: owner {:?}:{:?} != {:?}:{:?}",
+                e.uid, e.gid, a.uid, a.gid
+            ));
         }
         if o.mtime_granularity_ns > 0 && (o.dir_mtime || e.kind != "dir") {
             if let (Some(x), Some(y)) = (e.mtime, a.mtime) {
@@ -223,10 +260,17 @@ pub fn compare(expected: &Manifest, actual: &Manifest, o: &CompareOptions) -> Ve
             }
         }
         if o.xattrs && e.xattrs != a.xattrs {
-            diffs.push(format!("{k}: xattrs {:?} != {:?}", e.xattrs.keys(), a.xattrs.keys()));
+            diffs.push(format!(
+                "{k}: xattrs {:?} != {:?}",
+                e.xattrs.keys(),
+                a.xattrs.keys()
+            ));
         }
         if o.hard_links && e.link_group != a.link_group {
-            diffs.push(format!("{k}: hard-link group {:?} != {:?}", e.link_group, a.link_group));
+            diffs.push(format!(
+                "{k}: hard-link group {:?} != {:?}",
+                e.link_group, a.link_group
+            ));
         }
     }
     for k in actual.entries.keys() {

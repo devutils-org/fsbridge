@@ -17,3 +17,6 @@ blake3.workspace = true
 fsbridge-native.workspace = true
 fsbridge-block.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -39,7 +39,9 @@ impl FromStr for Policy {
             "strict" => Ok(Self::Strict),
             "compatible" => Ok(Self::Compatible),
             "preserve" => Ok(Self::Preserve),
-            _ => Err(format!("unknown metadata policy '{s}' (strict|compatible|preserve)")),
+            _ => Err(format!(
+                "unknown metadata policy '{s}' (strict|compatible|preserve)"
+            )),
         }
     }
 }
@@ -65,7 +67,11 @@ pub struct Issue {
 
 impl Issue {
     fn new(field: &str, severity: Severity, detail: impl Into<String>) -> Self {
-        Self { field: field.into(), severity, detail: detail.into() }
+        Self {
+            field: field.into(),
+            severity,
+            detail: detail.into(),
+        }
     }
 }
 
@@ -82,10 +88,16 @@ impl ApplyContext {
         {
             // SAFETY: geteuid/getegid have no preconditions.
             let (u, g) = unsafe { (libc::geteuid(), libc::getegid()) };
-            Self { euid: Some(u), egid: Some(g) }
+            Self {
+                euid: Some(u),
+                egid: Some(g),
+            }
         }
         #[cfg(not(unix))]
-        Self { euid: None, egid: None }
+        Self {
+            euid: None,
+            egid: None,
+        }
     }
 }
 
@@ -97,15 +109,57 @@ pub fn negotiate(src: &Capabilities, dst: &Capabilities) -> Vec<Issue> {
             v.push(Issue::new(field, sev, msg));
         }
     };
-    lose(src.posix_mode && !dst.posix_mode, "mode", Severity::Loss, "destination cannot store POSIX permission bits");
-    lose(src.ownership && !dst.ownership, "ownership", Severity::Loss, "destination cannot apply uid/gid (not supported or not running as root)");
-    lose(src.symlinks.is_available() && !dst.symlinks.is_available(), "symlink", Severity::Loss, "destination cannot create symbolic links");
-    lose(src.hard_links.is_available() && !dst.hard_links.is_available(), "hard_link", Severity::Loss, "destination cannot create hard links (files will be duplicated)");
-    lose(src.extended_attributes.is_available() && !dst.extended_attributes.is_available(), "xattr", Severity::Loss, "destination cannot store extended attributes");
-    lose(src.timestamp_granularity_ns < dst.timestamp_granularity_ns, "mtime", Severity::Loss,
-        &format!("timestamp precision reduced from {} ns to {} ns", src.timestamp_granularity_ns, dst.timestamp_granularity_ns));
-    lose(src.btime && !dst.btime, "btime", Severity::Info, "creation time cannot be set on destination");
-    lose(src.names.case != dst.names.case, "name", Severity::Info, "case sensitivity differs: names differing only by case may collide");
+    lose(
+        src.posix_mode && !dst.posix_mode,
+        "mode",
+        Severity::Loss,
+        "destination cannot store POSIX permission bits",
+    );
+    lose(
+        src.ownership && !dst.ownership,
+        "ownership",
+        Severity::Loss,
+        "destination cannot apply uid/gid (not supported or not running as root)",
+    );
+    lose(
+        src.symlinks.is_available() && !dst.symlinks.is_available(),
+        "symlink",
+        Severity::Loss,
+        "destination cannot create symbolic links",
+    );
+    lose(
+        src.hard_links.is_available() && !dst.hard_links.is_available(),
+        "hard_link",
+        Severity::Loss,
+        "destination cannot create hard links (files will be duplicated)",
+    );
+    lose(
+        src.extended_attributes.is_available() && !dst.extended_attributes.is_available(),
+        "xattr",
+        Severity::Loss,
+        "destination cannot store extended attributes",
+    );
+    lose(
+        src.timestamp_granularity_ns < dst.timestamp_granularity_ns,
+        "mtime",
+        Severity::Loss,
+        &format!(
+            "timestamp precision reduced from {} ns to {} ns",
+            src.timestamp_granularity_ns, dst.timestamp_granularity_ns
+        ),
+    );
+    lose(
+        src.btime && !dst.btime,
+        "btime",
+        Severity::Info,
+        "creation time cannot be set on destination",
+    );
+    lose(
+        src.names.case != dst.names.case,
+        "name",
+        Severity::Info,
+        "case sensitivity differs: names differing only by case may collide",
+    );
     v
 }
 
@@ -120,24 +174,42 @@ pub fn analyse_entry(
 ) -> Vec<Issue> {
     let mut v = Vec::new();
     match md.file_type {
-        FileType::Symlink if !dst.symlinks.is_available() => {
-            v.push(Issue::new("symlink", Severity::Loss, "symbolic link cannot be created on destination"))
-        }
+        FileType::Symlink if !dst.symlinks.is_available() => v.push(Issue::new(
+            "symlink",
+            Severity::Loss,
+            "symbolic link cannot be created on destination",
+        )),
         FileType::BlockDevice | FileType::CharDevice | FileType::Socket => v.push(Issue::new(
             "type",
             Severity::Loss,
             format!("{:?} is not transferred (special file)", md.file_type),
         )),
-        FileType::Fifo if !dst.posix_mode => v.push(Issue::new("type", Severity::Loss, "FIFO cannot be created on destination")),
-        FileType::Unknown => v.push(Issue::new("type", Severity::Loss, "unknown file type is not transferred")),
+        FileType::Fifo if !dst.posix_mode => v.push(Issue::new(
+            "type",
+            Severity::Loss,
+            "FIFO cannot be created on destination",
+        )),
+        FileType::Unknown => v.push(Issue::new(
+            "type",
+            Severity::Loss,
+            "unknown file type is not transferred",
+        )),
         _ => {}
     }
     if is_extra_hard_link && !dst.hard_links.is_available() {
-        v.push(Issue::new("hard_link", Severity::Loss, "hard link will be copied as an independent file"));
+        v.push(Issue::new(
+            "hard_link",
+            Severity::Loss,
+            "hard link will be copied as an independent file",
+        ));
     }
     if let Some(max) = dst.max_file_size {
         if md.file_type == FileType::Regular && md.size > max {
-            v.push(Issue::new("size", Severity::Loss, format!("file of {} bytes exceeds destination limit {max}", md.size)));
+            v.push(Issue::new(
+                "size",
+                Severity::Loss,
+                format!("file of {} bytes exceeds destination limit {max}", md.size),
+            ));
         }
     }
     if md.file_type != FileType::Symlink {
@@ -146,7 +218,11 @@ pub fn analyse_entry(
                 // Windows-like destinations: only "read-only" survives. A mode
                 // equal to the destination default is not a meaningful loss.
                 if !matches!(mode, 0o644 | 0o755 | 0o664 | 0o775) {
-                    v.push(Issue::new("mode", Severity::Loss, format!("permissions {mode:04o} cannot be represented")));
+                    v.push(Issue::new(
+                        "mode",
+                        Severity::Loss,
+                        format!("permissions {mode:04o} cannot be represented"),
+                    ));
                 }
             } else if mode & 0o6000 != 0 && !(apply_owner_requested && dst.ownership) {
                 v.push(Issue::new("mode", Severity::Loss, format!("setuid/setgid bits of {mode:04o} are dropped without ownership preservation")));
@@ -161,25 +237,48 @@ pub fn analyse_entry(
             v.push(Issue::new(
                 "ownership",
                 Severity::Loss,
-                format!("owner {}:{} will become the current user", md.uid.unwrap_or(0), md.gid.unwrap_or(0)),
+                format!(
+                    "owner {}:{} will become the current user",
+                    md.uid.unwrap_or(0),
+                    md.gid.unwrap_or(0)
+                ),
             ));
         }
     }
     if let Some(t) = md.mtime {
         if t.truncate(dst.timestamp_granularity_ns) != t {
-            v.push(Issue::new("mtime", Severity::Loss, format!("mtime truncated to {} ns granularity", dst.timestamp_granularity_ns)));
+            v.push(Issue::new(
+                "mtime",
+                Severity::Loss,
+                format!(
+                    "mtime truncated to {} ns granularity",
+                    dst.timestamp_granularity_ns
+                ),
+            ));
         }
     }
     if md.btime.is_some() && !dst.btime {
-        v.push(Issue::new("btime", Severity::Info, "creation time not settable"));
+        v.push(Issue::new(
+            "btime",
+            Severity::Info,
+            "creation time not settable",
+        ));
     }
     if !xattrs.is_empty() {
         if !dst.extended_attributes.is_available() {
-            v.push(Issue::new("xattr", Severity::Loss, format!("{} extended attribute(s) cannot be stored", xattrs.len())));
+            v.push(Issue::new(
+                "xattr",
+                Severity::Loss,
+                format!("{} extended attribute(s) cannot be stored", xattrs.len()),
+            ));
         } else {
             for x in xattrs {
                 if !xattr_applicable(&x.name, ctx) {
-                    v.push(Issue::new("xattr", Severity::Loss, format!("{} requires privileges to set", x.name)));
+                    v.push(Issue::new(
+                        "xattr",
+                        Severity::Loss,
+                        format!("{} requires privileges to set", x.name),
+                    ));
                 }
             }
         }

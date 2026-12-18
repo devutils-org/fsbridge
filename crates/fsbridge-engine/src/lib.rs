@@ -12,6 +12,8 @@
 //! existing regular file or block/character device, so ordinary host paths
 //! containing `:` keep working.
 
+#![forbid(unsafe_code)]
+
 pub mod scan;
 
 use fsbridge_block::{open_device, BlockDevice, DeviceRef};
@@ -24,8 +26,14 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
-    Image { image: PathBuf, partition: Option<u32>, path: VPath },
-    Native { path: PathBuf },
+    Image {
+        image: PathBuf,
+        partition: Option<u32>,
+        path: VPath,
+    },
+    Native {
+        path: PathBuf,
+    },
 }
 
 impl Location {
@@ -33,7 +41,9 @@ impl Location {
         if let Some(loc) = Self::try_image(s)? {
             return Ok(loc);
         }
-        Ok(Location::Native { path: PathBuf::from(s) })
+        Ok(Location::Native {
+            path: PathBuf::from(s),
+        })
     }
 
     fn try_image(s: &str) -> Result<Option<Self>> {
@@ -53,7 +63,11 @@ impl Location {
         }
         if let Some((p, part)) = split_partition(s) {
             if is_image_like(Path::new(p)) {
-                return Ok(Some(Location::Image { image: p.into(), partition: part, path: VPath::root() }));
+                return Ok(Some(Location::Image {
+                    image: p.into(),
+                    partition: part,
+                    path: VPath::root(),
+                }));
             }
         }
         Ok(None)
@@ -67,7 +81,11 @@ impl Location {
 impl std::fmt::Display for Location {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Location::Image { image, partition, path } => {
+            Location::Image {
+                image,
+                partition,
+                path,
+            } => {
                 write!(f, "{}", image.display())?;
                 if let Some(p) = partition {
                     write!(f, "@{p}")?;
@@ -146,7 +164,10 @@ pub fn probe_device(path: &Path) -> Result<DeviceReport> {
     let table = discover(dev.as_ref()).map_err(|e| FsError::corrupt(e.to_string()))?;
     let mut partitions = Vec::new();
     for p in &table.partitions {
-        let fss = table.open(&dev, p.index).map(|d| probe_all(d.as_ref())).unwrap_or_default();
+        let fss = table
+            .open(&dev, p.index)
+            .map(|d| probe_all(d.as_ref()))
+            .unwrap_or_default();
         let readable = fss.first().is_some_and(|f| backend_for(f.kind).is_some());
         partitions.push(PartitionReport {
             index: p.index,
@@ -159,7 +180,11 @@ pub fn probe_device(path: &Path) -> Result<DeviceReport> {
             readable,
         });
     }
-    let whole_device = if table.kind == TableKind::None { probe_all(dev.as_ref()) } else { vec![] };
+    let whole_device = if table.kind == TableKind::None {
+        probe_all(dev.as_ref())
+    } else {
+        vec![]
+    };
     Ok(DeviceReport {
         device: dev.describe(),
         size: dev.size(),
@@ -175,7 +200,9 @@ type OpenFn = fn(DeviceRef) -> Result<Arc<dyn FilesystemReader>>;
 /// Backend registry: filesystem kind -> opener.
 pub fn backend_for(kind: FsKind) -> Option<OpenFn> {
     match kind {
-        FsKind::Ext2 | FsKind::Ext3 | FsKind::Ext4 => Some(|d| Ok(Arc::new(fsbridge_ext4::Ext4Fs::open(d)?))),
+        FsKind::Ext2 | FsKind::Ext3 | FsKind::Ext4 => {
+            Some(|d| Ok(Arc::new(fsbridge_ext4::Ext4Fs::open(d)?)))
+        }
         _ => None,
     }
 }
@@ -186,10 +213,15 @@ pub fn open_volume(image: &Path, partition: Option<u32>) -> Result<Volume> {
     let table = discover(dev.as_ref()).map_err(|e| FsError::corrupt(e.to_string()))?;
     let (vol_dev, part) = match (partition, table.kind) {
         (Some(n), TableKind::None) => {
-            return Err(FsError::NotFound(format!("{}: no partition table, so no partition {n}", image.display())))
+            return Err(FsError::NotFound(format!(
+                "{}: no partition table, so no partition {n}",
+                image.display()
+            )))
         }
         (Some(n), _) => (
-            table.open(&dev, n).ok_or_else(|| FsError::NotFound(format!("{}: no partition {n}", image.display())))?,
+            table.open(&dev, n).ok_or_else(|| {
+                FsError::NotFound(format!("{}: no partition {n}", image.display()))
+            })?,
             Some(n),
         ),
         (None, TableKind::None) => (dev.clone(), None),
@@ -226,7 +258,10 @@ pub fn open_volume(image: &Path, partition: Option<u32>) -> Result<Volume> {
         }
     };
     let pr = fsbridge_probe::probe(vol_dev.as_ref()).ok_or_else(|| {
-        FsError::Unsupported(format!("{}: no known filesystem signature", vol_dev.describe()))
+        FsError::Unsupported(format!(
+            "{}: no known filesystem signature",
+            vol_dev.describe()
+        ))
     })?;
     let open = backend_for(pr.kind).ok_or_else(|| {
         FsError::Unsupported(format!(
@@ -236,26 +271,50 @@ pub fn open_volume(image: &Path, partition: Option<u32>) -> Result<Volume> {
         ))
     })?;
     let reader = open(vol_dev.clone())?;
-    Ok(Volume { reader, kind: pr.kind, probe: pr, partition: part, device: vol_dev.describe() })
+    Ok(Volume {
+        reader,
+        kind: pr.kind,
+        probe: pr,
+        partition: part,
+        device: vol_dev.describe(),
+    })
 }
 
 /// Open a location as a reader plus the path within it.
 pub fn open_location(loc: &Location) -> Result<(Arc<dyn FilesystemReader>, VPath, String)> {
     match loc {
-        Location::Image { image, partition, path } => {
+        Location::Image {
+            image,
+            partition,
+            path,
+        } => {
             let v = open_volume(image, *partition)?;
             Ok((v.reader, path.clone(), v.kind.name().to_string()))
         }
         Location::Native { path } => {
-            let md = std::fs::symlink_metadata(path).map_err(|e| FsError::io(path.display().to_string(), e))?;
+            let md = std::fs::symlink_metadata(path)
+                .map_err(|e| FsError::io(path.display().to_string(), e))?;
             if md.is_dir() {
-                Ok((Arc::new(fsbridge_native::NativeReader::new(path)?), VPath::root(), "native".into()))
+                Ok((
+                    Arc::new(fsbridge_native::NativeReader::new(path)?),
+                    VPath::root(),
+                    "native".into(),
+                ))
             } else {
                 // Single host file: expose its parent and select the file.
-                let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-                let name = path.file_name().ok_or_else(|| FsError::InvalidPath(path.display().to_string()))?;
+                let parent = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                let name = path
+                    .file_name()
+                    .ok_or_else(|| FsError::InvalidPath(path.display().to_string()))?;
                 let vp = VPath::parse(&name.to_string_lossy())?;
-                Ok((Arc::new(fsbridge_native::NativeReader::new(parent)?), vp, "native".into()))
+                Ok((
+                    Arc::new(fsbridge_native::NativeReader::new(parent)?),
+                    vp,
+                    "native".into(),
+                ))
             }
         }
     }
@@ -268,7 +327,10 @@ pub fn all_capabilities() -> Vec<Capabilities> {
     for (fs, note) in [
         ("ntfs", "detection only; read backend planned (P1)"),
         ("exfat", "detection only; read backend planned (P1)"),
-        ("apfs", "detection only (container); read backend planned (P1)"),
+        (
+            "apfs",
+            "detection only (container); read backend planned (P1)",
+        ),
         ("hfsplus", "detection only"),
         ("btrfs", "detection only"),
         ("xfs", "detection only"),
@@ -316,13 +378,19 @@ mod tests {
         let s = format!("{}@2:/a/b", img.display());
         assert_eq!(
             Location::parse(&s).unwrap(),
-            Location::Image { image: img.clone(), partition: Some(2), path: VPath::parse("/a/b").unwrap() }
+            Location::Image {
+                image: img.clone(),
+                partition: Some(2),
+                path: VPath::parse("/a/b").unwrap()
+            }
         );
         let s = format!("{}", img.display());
         assert!(Location::parse(&s).unwrap().is_image());
         assert_eq!(
             Location::parse("./not:an:image").unwrap(),
-            Location::Native { path: "./not:an:image".into() }
+            Location::Native {
+                path: "./not:an:image".into()
+            }
         );
     }
 }

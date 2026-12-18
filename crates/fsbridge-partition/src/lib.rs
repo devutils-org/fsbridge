@@ -4,6 +4,8 @@
 //! bounds-checked, entry counts are capped, the EBR chain is loop-protected,
 //! and GPT CRCs are verified (with fallback to the backup header).
 
+#![forbid(unsafe_code)]
+
 use fsbridge_block::{BlockDevice, BlockDeviceExt, BlockError, DeviceRef, SliceDevice};
 use serde::Serialize;
 use std::sync::Arc;
@@ -92,9 +94,8 @@ pub fn discover(dev: &dyn BlockDevice) -> Result<PartitionTable> {
         match gpt::parse(dev, ss) {
             Ok(Some(mut t)) => {
                 if !protective {
-                    t.warnings.push(
-                        "GPT found without a protective MBR (hybrid or damaged MBR)".into(),
-                    );
+                    t.warnings
+                        .push("GPT found without a protective MBR (hybrid or damaged MBR)".into());
                 }
                 return Ok(t);
             }

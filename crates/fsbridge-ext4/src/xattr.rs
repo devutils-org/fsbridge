@@ -28,7 +28,12 @@ fn prefix(idx: u8) -> Option<&'static str> {
 }
 
 /// Parse entries in `buf[entries_start..]`; value offsets are relative to `value_base`.
-pub fn parse_entries(buf: &[u8], entries_start: usize, value_base: usize, out: &mut Vec<RawXattr>) -> Result<()> {
+pub fn parse_entries(
+    buf: &[u8],
+    entries_start: usize,
+    value_base: usize,
+    out: &mut Vec<RawXattr>,
+) -> Result<()> {
     let mut off = entries_start;
     let mut count = 0;
     while off + 16 <= buf.len() {
@@ -55,7 +60,9 @@ pub fn parse_entries(buf: &[u8], entries_start: usize, value_base: usize, out: &
         };
         let value = if value_inum == 0 {
             let s = value_base + value_offs;
-            let e = s.checked_add(value_size as usize).filter(|&e| e <= buf.len());
+            let e = s
+                .checked_add(value_size as usize)
+                .filter(|&e| e <= buf.len());
             match e {
                 Some(e) => Some(buf[s..e].to_vec()),
                 None => return Err(FsError::corrupt("ext4: xattr value out of bounds")),
@@ -63,7 +70,12 @@ pub fn parse_entries(buf: &[u8], entries_start: usize, value_base: usize, out: &
         } else {
             None
         };
-        out.push(RawXattr { name, value, value_inum, value_size });
+        out.push(RawXattr {
+            name,
+            value,
+            value_inum,
+            value_size,
+        });
         off = (name_end + 3) & !3;
     }
     Ok(())

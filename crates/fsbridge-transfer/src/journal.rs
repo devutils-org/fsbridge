@@ -46,10 +46,29 @@ pub struct TransferHeader {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum JournalRecord {
-    Done { dest: String, #[serde(default)] src_hex: String, size: u64, hash: Option<String> },
-    Checkpoint { dest: String, offset: u64 },
-    Failed { dest: String, code: String, message: String },
-    Finished { status: String },
+    /// `key` is the hex of the destination path bytes (lossless); `dest` is for humans.
+    Done {
+        dest: String,
+        key: String,
+        #[serde(default)]
+        src_hex: String,
+        size: u64,
+        hash: Option<String>,
+    },
+    Checkpoint {
+        dest: String,
+        key: String,
+        offset: u64,
+    },
+    Failed {
+        dest: String,
+        key: String,
+        code: String,
+        message: String,
+    },
+    Finished {
+        status: String,
+    },
 }
 
 pub struct Journal {
@@ -59,10 +78,30 @@ pub struct Journal {
 }
 
 pub fn new_id() -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
     let t = fsbridge_core::Timestamp::new(now.as_secs() as i64, 0).to_rfc3339();
-    let rnd = blake3::hash(format!("{}{}{:?}", now.as_nanos(), std::process::id(), std::thread::current().id()).as_bytes()).to_hex();
-    format!("{}{}{}-{}{}{}-{}", &t[0..4], &t[5..7], &t[8..10], &t[11..13], &t[14..16], &t[17..19], &rnd[..6])
+    let rnd = blake3::hash(
+        format!(
+            "{}{}{:?}",
+            now.as_nanos(),
+            std::process::id(),
+            std::thread::current().id()
+        )
+        .as_bytes(),
+    )
+    .to_hex();
+    format!(
+        "{}{}{}-{}{}{}-{}",
+        &t[0..4],
+        &t[5..7],
+        &t[8..10],
+        &t[11..13],
+        &t[14..16],
+        &t[17..19],
+        &rnd[..6]
+    )
 }
 
 impl Journal {
@@ -70,16 +109,27 @@ impl Journal {
         let dir = state_dir().join("transfers").join(&header.id);
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("header.json"), serde_json::to_vec_pretty(&header)?)?;
-        let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("journal.jsonl"))?;
-        Ok(Self { dir, header, file: Mutex::new(std::io::BufWriter::new(f)) })
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("journal.jsonl"))?;
+        Ok(Self {
+            dir,
+            header,
+            file: Mutex::new(std::io::BufWriter::new(f)),
+        })
     }
 
     pub fn open(id: &str) -> std::io::Result<(Self, Vec<JournalRecord>)> {
         if id.contains('/') || id.contains('\\') || id.contains("..") {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid transfer id"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid transfer id",
+            ));
         }
         let dir = state_dir().join("transfers").join(id);
-        let header: TransferHeader = serde_json::from_slice(&std::fs::read(dir.join("header.json"))?)?;
+        let header: TransferHeader =
+            serde_json::from_slice(&std::fs::read(dir.join("header.json"))?)?;
         let mut records = Vec::new();
         if let Ok(f) = std::fs::File::open(dir.join("journal.jsonl")) {
             for line in std::io::BufReader::new(f).lines() {
@@ -90,15 +140,28 @@ impl Journal {
                 }
             }
         }
-        let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("journal.jsonl"))?;
-        Ok((Self { dir, header, file: Mutex::new(std::io::BufWriter::new(f)) }, records))
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("journal.jsonl"))?;
+        Ok((
+            Self {
+                dir,
+                header,
+                file: Mutex::new(std::io::BufWriter::new(f)),
+            },
+            records,
+        ))
     }
 
     pub fn record(&self, r: &JournalRecord) {
         let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
         let _ = serde_json::to_writer(&mut *f, r);
         let _ = f.write_all(b"\n");
-        if matches!(r, JournalRecord::Checkpoint { .. } | JournalRecord::Finished { .. }) {
+        if matches!(
+            r,
+            JournalRecord::Checkpoint { .. } | JournalRecord::Finished { .. }
+        ) {
             let _ = f.flush();
             let _ = f.get_ref().sync_data();
         }
@@ -117,7 +180,12 @@ impl Journal {
     }
 }
 
-/// Fold journal records into per-destination state.
+/// Lossless journal key of a destination path.
+pub fn key(p: &fsbridge_core::VPath) -> String {
+    fsbridge_metadata::sidecar::hex(&p.to_bytes())
+}
+
+/// Fold journal records into per-destination state (keyed by [`key`]).
 #[derive(Debug, Default)]
 pub struct ResumeState {
     pub done: HashMap<String, (u64, Option<String>)>,
@@ -129,15 +197,17 @@ impl ResumeState {
         let mut s = Self::default();
         for r in recs {
             match r {
-                JournalRecord::Done { dest, size, hash, .. } => {
-                    s.done.insert(dest.clone(), (*size, hash.clone()));
-                    s.checkpoints.remove(dest);
+                JournalRecord::Done {
+                    key, size, hash, ..
+                } => {
+                    s.done.insert(key.clone(), (*size, hash.clone()));
+                    s.checkpoints.remove(key);
                 }
-                JournalRecord::Checkpoint { dest, offset } => {
-                    s.checkpoints.insert(dest.clone(), *offset);
+                JournalRecord::Checkpoint { key, offset, .. } => {
+                    s.checkpoints.insert(key.clone(), *offset);
                 }
-                JournalRecord::Failed { dest, .. } => {
-                    s.done.remove(dest);
+                JournalRecord::Failed { key, .. } => {
+                    s.done.remove(key);
                 }
                 JournalRecord::Finished { .. } => {}
             }

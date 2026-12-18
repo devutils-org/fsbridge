@@ -12,6 +12,8 @@
 //! (fscrypt) are refused, `compression`, `dirdata` and `journal_dev`
 //! volumes are refused, and there is no write support.
 
+#![forbid(unsafe_code)]
+
 mod crc32c;
 mod dir;
 mod extent;
@@ -64,7 +66,9 @@ pub const ROOT_INO: u64 = 2;
 
 impl std::fmt::Debug for Ext4Fs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Ext4Fs").field("dev", &self.dev.describe()).finish()
+        f.debug_struct("Ext4Fs")
+            .field("dev", &self.dev.describe())
+            .finish()
     }
 }
 
@@ -142,9 +146,13 @@ impl Ext4Fs {
 
     fn read_block(&self, blk: u64) -> Result<Vec<u8>> {
         if blk >= self.sb.blocks_count {
-            return Err(FsError::corrupt(format!("ext4: block {blk} outside the volume")));
+            return Err(FsError::corrupt(format!(
+                "ext4: block {blk} outside the volume"
+            )));
         }
-        Ok(self.dev.read_vec(blk * self.bs(), self.sb.block_size as usize)?)
+        Ok(self
+            .dev
+            .read_vec(blk * self.bs(), self.sb.block_size as usize)?)
     }
 
     fn inode_seed(&self, ino: &Inode) -> u32 {
@@ -160,7 +168,9 @@ impl Ext4Fs {
         let group = (ino - 1) / ipg;
         let index = (ino - 1) % ipg;
         if group >= self.sb.group_count() {
-            return Err(FsError::corrupt(format!("ext4: inode {ino} in nonexistent group")));
+            return Err(FsError::corrupt(format!(
+                "ext4: inode {ino} in nonexistent group"
+            )));
         }
         let gd = self
             .dev
@@ -172,11 +182,18 @@ impl Ext4Fs {
         let isz = u64::from(self.sb.inode_size);
         let table_blocks = (ipg * isz).div_ceil(self.bs());
         if table == 0 || table.saturating_add(table_blocks) > self.sb.blocks_count {
-            return Err(FsError::corrupt(format!("ext4: inode table of group {group} out of range")));
+            return Err(FsError::corrupt(format!(
+                "ext4: inode table of group {group} out of range"
+            )));
         }
         let off = table * self.bs() + index * isz;
         let raw = self.dev.read_vec(off, isz as usize)?;
-        let inode = Inode::parse(ino, raw, self.sb.has_ro(ro_compat::HUGE_FILE), self.sb.block_size);
+        let inode = Inode::parse(
+            ino,
+            raw,
+            self.sb.has_ro(ro_compat::HUGE_FILE),
+            self.sb.block_size,
+        );
         if self.csum_on() {
             self.verify_inode_csum(&inode)?;
         }
@@ -215,7 +232,10 @@ impl Ext4Fs {
             )));
         }
         if inode.has(flags::COMPR) {
-            return Err(FsError::Unsupported(format!("ext4: inode {} is compressed", inode.ino)));
+            return Err(FsError::Unsupported(format!(
+                "ext4: inode {} is compressed",
+                inode.ino
+            )));
         }
         Ok(())
     }
@@ -247,7 +267,13 @@ impl Ext4Fs {
         let ext = if inode.has(flags::EXTENTS) {
             extent::walk_extents(inode.i_block(), self.sb.blocks_count, nblocks, &mut read)?
         } else {
-            extent::walk_blockmap(inode.i_block(), self.sb.block_size, self.sb.blocks_count, nblocks, &mut read)?
+            extent::walk_blockmap(
+                inode.i_block(),
+                self.sb.block_size,
+                self.sb.blocks_count,
+                nblocks,
+                &mut read,
+            )?
         };
         let ext = Arc::new(ext);
         let mut c = self.extent_cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -402,7 +428,10 @@ impl Ext4Fs {
                     let has_tail = u32_at(&b, bs - 12) == 0
                         && raw::u16_at(&b, bs - 8) == 12
                         && raw::u8_at(&b, bs - 5) == 0xDE;
-                    if self.csum_on() && has_tail && crc32c::update(seed, &b[..bs - 12]) != u32_at(&b, bs - 4) {
+                    if self.csum_on()
+                        && has_tail
+                        && crc32c::update(seed, &b[..bs - 12]) != u32_at(&b, bs - 4)
+                    {
                         return Err(FsError::corrupt(format!(
                             "ext4: directory block checksum mismatch (inode {}, block {})",
                             inode.ino,
@@ -415,7 +444,8 @@ impl Ext4Fs {
         }
         let mut out = Vec::with_capacity(raw.len());
         for r in raw {
-            let name = FsName::new(r.name).ok_or_else(|| FsError::corrupt("ext4: invalid name in directory"))?;
+            let name = FsName::new(r.name)
+                .ok_or_else(|| FsError::corrupt("ext4: invalid name in directory"))?;
             out.push(DirEntry {
                 name,
                 node: u64::from(r.ino),
@@ -428,7 +458,9 @@ impl Ext4Fs {
     fn live_inode(&self, node: NodeId) -> Result<Inode> {
         let i = self.read_inode(node)?;
         if i.mode == 0 {
-            return Err(FsError::corrupt(format!("ext4: inode {node} is not in use")));
+            return Err(FsError::corrupt(format!(
+                "ext4: inode {node} is not in use"
+            )));
         }
         Ok(i)
     }
@@ -440,13 +472,17 @@ pub fn ext4_capabilities() -> Capabilities {
         backend: "fsbridge-ext4 (pure Rust)".into(),
         detection: Support::Full,
         metadata: Support::Full,
-        directory_listing: Support::partial("linear and htree read linearly; casefold lookups are exact-match"),
+        directory_listing: Support::partial(
+            "linear and htree read linearly; casefold lookups are exact-match",
+        ),
         file_reading: Support::Full,
         random_access: Support::Full,
         symlinks: Support::Full,
         hard_links: Support::Full,
         extended_attributes: Support::Full,
-        acl: Support::partial("POSIX ACLs exposed as system.posix_acl_* xattrs (Linux VFS format); richacl raw"),
+        acl: Support::partial(
+            "POSIX ACLs exposed as system.posix_acl_* xattrs (Linux VFS format); richacl raw",
+        ),
         sparse_files: Support::Full,
         compression: Support::NotApplicable,
         encryption: Support::partial("fscrypt detected, encrypted inodes refused"),
@@ -462,7 +498,8 @@ pub fn ext4_capabilities() -> Capabilities {
         names: NameRules::posix(),
         notes: vec![
             "journal is never replayed (read-only)".into(),
-            "crc32c checksums verified for superblock, inodes, extent, directory and xattr blocks".into(),
+            "crc32c checksums verified for superblock, inodes, extent, directory and xattr blocks"
+                .into(),
         ],
     }
 }
@@ -470,7 +507,10 @@ pub fn ext4_capabilities() -> Capabilities {
 impl FilesystemReader for Ext4Fs {
     fn info(&self) -> VolumeInfo {
         let sb = &self.sb;
-        let kind = if sb.has_incompat(incompat::EXTENTS) || sb.has_incompat(incompat::BIT64) || sb.has_incompat(incompat::FLEX_BG) {
+        let kind = if sb.has_incompat(incompat::EXTENTS)
+            || sb.has_incompat(incompat::BIT64)
+            || sb.has_incompat(incompat::FLEX_BG)
+        {
             "ext4"
         } else if sb.feature_compat & 0x4 != 0 {
             "ext3"
@@ -549,7 +589,10 @@ impl FilesystemReader for Ext4Fs {
             if x.name.starts_with("system.posix_acl_") {
                 value = xattr::acl_disk_to_vfs(&value)?;
             }
-            out.push(Xattr { name: x.name, value });
+            out.push(Xattr {
+                name: x.name,
+                value,
+            });
         }
         Ok(out)
     }
@@ -587,7 +630,13 @@ mod tests {
     fn acl_conversion() {
         // USER_OBJ rw-, USER 1000 r--, GROUP_OBJ r--, MASK r--, OTHER ---
         let mut d = 1u32.to_le_bytes().to_vec();
-        for (tag, perm, id) in [(1u16, 6u16, None), (2, 4, Some(1000u32)), (4, 4, None), (0x10, 4, None), (0x20, 0, None)] {
+        for (tag, perm, id) in [
+            (1u16, 6u16, None),
+            (2, 4, Some(1000u32)),
+            (4, 4, None),
+            (0x10, 4, None),
+            (0x20, 0, None),
+        ] {
             d.extend_from_slice(&tag.to_le_bytes());
             d.extend_from_slice(&perm.to_le_bytes());
             if let Some(i) = id {

@@ -93,6 +93,11 @@ pub struct TransferReport {
 
 impl TransferReport {
     pub fn failures(&self) -> impl Iterator<Item = &EntryOutcome> {
-        self.entries.iter().filter(|e| matches!(e.status, OutcomeStatus::Failed | OutcomeStatus::IntegrityFailed))
+        self.entries.iter().filter(|e| {
+            matches!(
+                e.status,
+                OutcomeStatus::Failed | OutcomeStatus::IntegrityFailed
+            )
+        })
     }
 }
