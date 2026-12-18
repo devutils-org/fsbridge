@@ -5,8 +5,8 @@
 | fat12/16/32 | fsbridge-fat (pure Rust) | full | full | full | full | partial* | not_applicable | not_applicable | not_applicable | not_applicable | not_applicable | not_applicable | not_applicable | no |
 | exfat | fsbridge-fat (pure Rust) | full | full | full | full | partial* | not_applicable | not_applicable | not_applicable | not_applicable | partial* | not_applicable | not_applicable | no |
 | ntfs | fsbridge-ntfs (pure Rust, `ntfs` crate) | full | full | partial* | full | partial* | partial* | full | partial* | no | full | partial* | no | no |
-| apfs | fsbridge-apfs (pure Rust, read-only) | full | full | partial* | full | partial* | full | full | partial* | no | partial* | no | no | no |
-| hfsplus | fsbridge-hfsplus (pure Rust) | full | full | partial* | full | partial* | full | partial* | partial* | no | not_applicable | no | not_applicable | no |
+| apfs | fsbridge-apfs (pure Rust, read-only) | full | full | partial* | full | partial* | full | full | partial* | no | partial* | partial* | no | no |
+| hfsplus | fsbridge-hfsplus (pure Rust) | full | full | partial* | full | partial* | full | partial* | partial* | no | not_applicable | partial* | not_applicable | no |
 | btrfs | fsbridge-btrfs (pure Rust) | full | full | partial* | full | full | full | full | full | partial* | full | full | not_applicable | no |
 | xfs | fsbridge-xfs (pure Rust) | full | partial* | partial* | full | full | full | full | partial* | partial* | full | not_applicable | not_applicable | no |
 | zfs | none | full | no | no | no | no | no | no | no | no | no | no | no | no |
@@ -17,7 +17,7 @@
 - **ext2/ext3/ext4** / directory_listing: linear and htree read linearly; casefold lookups are exact-match
 - **ext2/ext3/ext4** / acl: POSIX ACLs exposed as system.posix_acl_* xattrs (Linux VFS format); richacl raw
 - **ext2/ext3/ext4** / encryption: fscrypt detected, encrypted inodes refused
-- **fat12/16/32** / metadata: timestamps are local time without zone (read as UTC); DOS attributes
+- **fat12/16/32** / metadata: timestamps are local time without zone (read as UTC unless a UTC offset is given); DOS attributes
 - **exfat** / metadata: 10 ms timestamps with UTC offset when recorded; DOS attributes
 - **exfat** / sparse_files: bytes beyond ValidDataLength read as zeros
 - **ntfs** / file_reading: EFS-encrypted files and reparse points whose $DATA is not the content (dedup, cloud placeholders, WOF/CompactOS compression) are refused
@@ -25,14 +25,16 @@
 - **ntfs** / symlinks: symlink, junction and WSL reparse points; absolute Windows targets are returned verbatim
 - **ntfs** / extended_attributes: named data streams exposed as user.* (ntfs-3g mapping); $EA not read
 - **ntfs** / compression: LZNT1 (compressed attribute, 16-cluster units, clusters up to 4 KiB) is decompressed; WOF/CompactOS (XPRESS/LZX) files are refused
-- **apfs** / file_reading: decmpfs-compressed and dataless (cloud-evicted) files are refused; volume 0 by default
+- **apfs** / file_reading: dataless (cloud-evicted) files and decmpfs types 5, 13/14 (LZBITMAP) and unknown are refused; volume 0 by default
 - **apfs** / metadata: POSIX mode, owner, ns timestamps (incl. birth time); BSD flags and Finder info not exposed
-- **apfs** / extended_attributes: exposed as user.<name>; com.apple.fs.* (symlink target) hidden
+- **apfs** / extended_attributes: exposed as user.<name>; com.apple.fs.* (symlink target) hidden, and com.apple.decmpfs / com.apple.ResourceFork of compressed files hidden (as macOS)
 - **apfs** / sparse_files: holes read as zeros and reported as data ranges; not validated on a real sparse fixture
-- **hfsplus** / file_reading: decmpfs-compressed files are refused
+- **apfs** / compression: decmpfs decompressed transparently: types 1, 3/4 (zlib), 7/8 (LZVN), 9/10 (stored, 0xCC marker), 11/12 (LZFSE); types 5 (sparse), 13/14 (LZBITMAP) and unknown types refused; validated on synthetic images only (no macOS-written compressed fixture)
+- **hfsplus** / file_reading: decmpfs types 5, 13/14 (LZBITMAP) and unknown, compressed files with a non-empty data fork and compressed symlinks are refused
 - **hfsplus** / metadata: BSD mode/owner when recorded (absent on volumes written by classic Mac OS); 1 s timestamps; BSD flags not exposed
 - **hfsplus** / hard_links: file (iNode) and directory (dir_) hard links resolved per TN1150; each path through a directory hard link is a separate directory node (file id = target folder), so a copy duplicates its content (Time Machine backups grow accordingly) and a link to its own ancestor is reported as a cycle; validated with hfsfuse on an edited volume only, not on hard links written by macOS
 - **hfsplus** / extended_attributes: attributes B-tree (inline and fork data, "user." prefix added unless already present and unambiguous), Finder info and resource fork exposed as user.* xattrs; at most 64 MiB per value and 128 MiB per file; values sharing blocks refused as corrupt; fork-data attributes validated on an edited volume only
+- **hfsplus** / compression: decmpfs decompressed transparently: types 1, 3/4 (zlib), 7/8 (LZVN), 9/10 (stored, 0xCC marker), 11/12 (LZFSE); types 5 (sparse), 13/14 (LZBITMAP) and unknown types refused; validated on crafted volumes only (no macOS-written compressed fixture)
 - **btrfs** / file_reading: single-device volumes with SINGLE/DUP profiles only; RAID0/10/5/6 and multi-device volumes refused
 - **btrfs** / acl: POSIX ACLs exposed as system.posix_acl_* xattrs (stored by btrfs in the Linux VFS format)
 - **xfs** / directory_listing: all directory formats listed from their data blocks; lookups are linear and exact-match (ascii-ci volumes are not folded)
@@ -43,7 +45,9 @@
 - **ext2/ext3/ext4** : journal is never replayed (read-only)
 - **ext2/ext3/ext4** : crc32c checksums verified for superblock, inodes, extent, directory and xattr blocks
 - **fat12/16/32** : 8.3-only names with OEM bytes >= 0x80 are decoded as code page 437
+- **fat12/16/32** : case-insensitive lookup: long names up-cased with the exFAT recommended up-case table (1:1 UTF-16 mapping, no ß/SS or Turkish i rules); 8.3 aliases also match
 - **exfat** : entry-set checksums are verified
+- **exfat** : case-insensitive lookup with the volume's up-case table (TableChecksum, mandatory mappings and coverage validated; NameHash verified on lookup)
 - **ntfs** : $LogFile is never replayed; a dirty volume is reported
 - **ntfs** : valid data length is honoured (bytes past it read as zeros)
 - **ntfs** : MFT metafiles ($MFT, $Extend, ...) are hidden
@@ -53,7 +57,7 @@
 - **apfs** : name lookup is exact (no case/normalization folding)
 - **apfs** : Fletcher-64 checksums of every metadata object are verified
 - **hfsplus** : journal never replayed (warning when it holds transactions)
-- **hfsplus** : decmpfs (transparent compression) refused: unsupported
+- **hfsplus** : decmpfs (transparent compression) decoded; com.apple.decmpfs and the resource fork of a compressed file are hidden from the extended attributes, as on macOS
 - **hfsplus** : ACLs (com.apple.system.Security) only as a raw xattr, not translated
 - **hfsplus** : HFS standard volumes refused; HFS+ in an HFS wrapper or an Apple Partition Map is found
 - **hfsplus** : device numbers decoded with the macOS dev_t layout (8-bit major)

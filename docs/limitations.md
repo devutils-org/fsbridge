@@ -13,12 +13,23 @@ constatée en pratique est un bug.
   déchiffrés) ; compression, `journal_dev`, `dirdata` refusés ; casefold :
   recherche exacte seulement ; le journal n'est jamais rejoué (un volume
   `needs_recovery` peut être en retard sur son journal : avertissement).
-- **FAT** : les dates sont en heure locale sans fuseau, lues comme UTC ;
-  les noms courts 8.3 sans nom long sont décodés en page de code 437 ; pas de
+- **FAT** : les dates sont en heure locale sans fuseau, lues comme UTC par
+  défaut ; `--fat-utc-offset ±HH:MM` (au plus ±24:00) fixe le fuseau (il
+  s'applique aussi aux dates exFAT sans décalage enregistré) et est inscrit
+  dans le journal : `resume`/`verify` le réutilisent, une valeur différente est
+  refusée. Recherche insensible à la casse : noms longs repliés avec la table
+  up-case recommandée par la spécification exFAT (supposée proche de Windows,
+  non vérifiée sur Windows ; Linux vfat en `iocharset=ascii` ne replie que
+  l'ASCII, mtools suit les règles de la libc) ; alias 8.3 reconnus ; noms
+  ambigus (plusieurs entrées égales à la casse près) refusés ; le point final
+  n'est pas retiré (Linux le retire). Les noms courts 8.3 sans nom long sont décodés en page de code 437 ; pas de
   propriétaire ni de mode (le bit DOS lecture seule retire les droits
   d'écriture à la destination).
-- **exFAT** : la table de majuscules (up-case) n'est pas utilisée pour les
-  recherches : la recherche est sensible à la casse.
+- **exFAT** : recherche insensible à la casse avec la table up-case du volume
+  (somme de contrôle, correspondances obligatoires et couverture vérifiées ;
+  NameHash vérifié, une incohérence est signalée corrompue). Si la table est
+  inutilisable : avertissement, repli ASCII seulement, les autres variantes
+  sont refusées (Linux utilise sa table intégrée).
 - **NTFS** : LZNT1 décompressé (unités de 16 clusters, clusters ≤ 4 KiB) ;
   WOF/CompactOS (XPRESS/LZX), fichiers EFS et points d'analyse inconnus
   (déduplication, OneDrive…) refusés ; descripteurs de sécurité (ACL Windows)
@@ -28,13 +39,24 @@ constatée en pratique est un bug.
   casse via la table `$UpCase` ; `ls` rend les noms exacts.
 - **APFS** : volume 0 par défaut (les autres signalés) ; volumes chiffrés
   (FileVault), scellés (volume système signé), Fusion, rotation de clé
-  refusés ; fichiers decmpfs (compressés) et « dataless » (iCloud) refusés ;
+  refusés ; fichiers « dataless » (iCloud) refusés ; decmpfs décodé (voir
+  HFS+ ci-dessous) ;
   instantanés ignorés ; recherche par nom exacte (pas de repli casse /
   normalisation) ; plafonds : 64 MiB de valeurs xattr par inode. **Seul
   oracle écrit par macOS : 10 entrées** ; arbres multi-niveaux, liens
   physiques, creux et noms non hachés validés seulement sur images
   synthétiques contrôlées par libfsapfs.
-- **HFS+/HFSX** : decmpfs refusé ; journal jamais rejoué ; HFS standard
+- **decmpfs (APFS et HFS+)** : types 1, 3/4 (zlib), 7/8 (LZVN), 9/10 (blocs
+  stockés), 11/12 (LZFSE) décodés par des décodeurs maison sans `unsafe` ;
+  types 5 (creux), 13/14 (LZBITMAP) et inconnus refusés ; un fichier compressé
+  qui a aussi des données dans sa branche de données est refusé ; liens
+  symboliques HFS+ compressés refusés. Le marqueur « bloc stocké » de LZFSE
+  est incertain (0xFF pour libfsapfs/libfshfs, 0x06 pour hfsfuse) : les deux
+  sont acceptés. **Validé seulement sur des images synthétiques** : aucune
+  image publique écrite par macOS ne contient de fichier compressé. Un fichier
+  ouvert garde au plus 64 KiB de données décodées en cache ; un fichier en
+  ligne de plus de 64 KiB est redécodé à chaque lecture.
+- **HFS+/HFSX** : journal jamais rejoué ; HFS standard
   refusé ; ACL exposées en xattr brutes ; liens physiques de répertoires (Time
   Machine) : chaque chemin devient un répertoire distinct (contenu dupliqué à
   la copie) ; xattr ≤ 64 MiB par valeur ; aucune image écrite par macOS au-delà

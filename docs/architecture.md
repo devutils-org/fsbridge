@@ -15,6 +15,10 @@ fsbridge-partition  fsbridge-probe   backends lecteurs (FilesystemReader)
   MBR/EBR, GPT       signatures      ├─ fsbridge-ext4   ext2/3/4   (Rust pur, maison)
                                      ├─ fsbridge-fat    FAT12/16/32, exFAT (Rust pur, maison)
                                      ├─ fsbridge-ntfs   NTFS (crate `ntfs` + correctifs)
+                                     ├─ fsbridge-apfs   APFS (maison)  ┐ fsbridge-decmpfs
+                                     ├─ fsbridge-hfsplus HFS+/HFSX     ┘ (zlib/LZVN/LZFSE)
+                                     ├─ fsbridge-btrfs  Btrfs (maison)
+                                     ├─ fsbridge-xfs    XFS (maison)
                                      └─ fsbridge-native hôte (lecture ET écriture, via le noyau)
                          │
                  fsbridge-block : BlockDevice (lecture seule, bornes vérifiées),
@@ -55,7 +59,7 @@ fsbridge-partition  fsbridge-probe   backends lecteurs (FilesystemReader)
 
 | Crate | `unsafe` | Pourquoi |
 |---|---|---|
-| core, partition, probe, ext4, fat, ntfs, integrity, transfer, engine, mount | **interdit** (`forbid`) | parseurs d'entrées hostiles |
+| core, partition, probe, ext4, fat, ntfs, apfs, hfsplus, decmpfs, btrfs, xfs, integrity, transfer, engine, mount | **interdit** (`forbid`) | parseurs d'entrées hostiles |
 | block | ioctl `BLKSSZGET` (taille de secteur) | documenté dans `file.rs` |
 | native | `utimensat`, `lchown`, `*xattr`, `statvfs`, `statfs`, `renameat2`, `posix_fadvise`, `mkfifo` | appels système sans équivalent std |
 | metadata | `geteuid`/`getegid` | savoir si l'on peut appliquer un propriétaire |

@@ -1,6 +1,11 @@
 # Référence CLI
 
-`fsbridge [--json] [-q] [--log-format text|json] <commande>`
+`fsbridge [--json] [-q] [--log-format text|json] [--fat-utc-offset ±HH:MM] <commande>`
+
+`--fat-utc-offset` : fuseau des dates FAT (et exFAT sans décalage enregistré) ;
+formes acceptées `±HH:MM`, `±HHMM`, `±HH`, `0`, `Z`, `UTC`, au plus ±24:00 ;
+valeur invalide → code 64. Il est inscrit dans le journal de transfert :
+`resume` et `verify` le réutilisent et refusent une valeur différente.
 
 ## Emplacements
 

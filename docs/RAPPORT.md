@@ -45,6 +45,8 @@ FSBridge est un espace de travail Rust de 19 crates (≈ 25 000 lignes de code, 
 | HFS+/HFSX | hybride xorriso, mkfs.hfsplus, images dfvfs (dont APM) ; hfsfuse et Sleuth Kit | 6 303 entrées, **0 écart** |
 | Btrfs | 11 variantes `mkfs.btrfs --rootdir` (xxhash/sha256/blake2, nœuds 4k/64k, zlib/lzo/zstd, DUP, mixte, sous-volumes) ; `btrfs restore` | 194 entrées × 11, **0 écart** ; `btrfs check` propre |
 | XFS | 8 variantes `mkfs.xfs -p` (v4/v5, blocs 512 o–64 KiB) ; `xfs_db rdump`, `getfattr` | 3 566 entrées × 8, **0 écart** ; 309 xattrs |
+| FAT/exFAT : casse et fuseau | pilotes noyau vfat/exfat (lecture seule), mtools, fsck.exfat ; 43 noms Unicode, tables up-case modifiées | exFAT 42/43 identiques au noyau (écart : point final) ; FAT : chaque écart dans une liste vérifiée ; 210 dates identiques avec `time_offset=` |
+| decmpfs (APFS, HFS+) | compresseurs indépendants (zlib, lzfse d'Apple) ; libfsapfs, libfshfs, hfsfuse | 41 + 40 fichiers identiques à l'original ; écarts des oracles tous expliqués par leur source ; **images synthétiques seulement** |
 | NTFS sécurité | `initialized_size` abaissé dans une copie d'image | zéros au-delà (et le test échoue bien si la protection est retirée) |
 | Transfert | 8 scénarios (`tests/transfer.rs`) | copie complète conforme ; dry-run sans écriture ; collisions jamais écrasées ; `strict` refuse ; noms Windows + sidecar + restauration ; reprise après annulation au bon octet ; secteurs défectueux → un seul fichier en échec ; déconnexion → Partial/Cancelled ; corruption silencieuse détectée (BLAKE3 et SHA-256) |
 | CLI | `tests/cli.rs` | probe, ls, cat, hash (= `sha256sum`), copy → verify (0), altération → verify (3), refus (2), usage (64), introuvable (10), traversée de chemin refusée |
@@ -53,7 +55,7 @@ FSBridge est un espace de travail Rust de 19 crates (≈ 25 000 lignes de code, 
 | CI GitHub | `.github/workflows/ci.yml` sur `devutils-org/fsbridge` | lint, deny, tests Linux, **tests natifs macOS et Windows**, labo étranger, compilation croisée : tout au vert |
 | Qualité | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo deny check` | propres |
 
-Total `cargo test --workspace` : 146 tests réussis, 0 échec, 12 ignorés
+Total `cargo test --workspace` : 193 tests réussis, 0 échec, 15 ignorés
 (laboratoires Docker lancés séparément : tous réussis). Les « tests » proptest
 représentent chacun des centaines de cas.
 
@@ -68,13 +70,14 @@ représentent chacun des centaines de cas.
 
 ## 3. Ce qui ne fonctionne pas ou partiellement
 
-- **APFS** (P1) : lecture des volumes non chiffrés ; decmpfs, chiffrement,
-  volumes scellés et instantanés refusés ou ignorés. **Le seul oracle écrit
+- **APFS** (P1) : lecture des volumes non chiffrés ; decmpfs décodé mais
+  validé seulement sur images synthétiques ; chiffrement, volumes scellés et instantanés refusés ou ignorés. **Le seul oracle écrit
   par macOS est petit (10 entrées)** : arbres multi-niveaux, liens physiques,
   creux ne sont validés que sur des images synthétiques contrôlées par
   libfsapfs. Une image plus riche (module `linux-apfs-rw` dans une VM
   jetable) a été écartée : elle demande ton accord ; un Mac suffit sinon.
-- **HFS+** : decmpfs refusé ; liens physiques de répertoires (Time Machine)
+- **HFS+** : decmpfs décodé (images synthétiques seulement ; types 5, 13/14
+  refusés) ; liens physiques de répertoires (Time Machine)
   dupliqués à la copie ; pas d'image macOS au-delà de dfvfs.
 - **Btrfs** : un seul périphérique (SINGLE/DUP) ; RAID et multi-périphériques
   refusés.
@@ -84,7 +87,8 @@ représentent chacun des centaines de cas.
 - **NTFS** : EFS, WOF/CompactOS, reparse dedup/cloud refusés ; ACL Windows
   non traduites.
 - **ext4** : contenu fscrypt refusé ; casefold en recherche exacte.
-- **FAT** : heure locale lue comme UTC.
+- **FAT** : heure locale lue comme UTC sauf `--fat-utc-offset` ; repli de
+  casse non vérifié face à Windows.
 - **Montage** : macOS non testé, Windows (WinFsp/Dokan) non implémenté.
 - **`scan`** : Linux seulement.
 - **cargo-fuzz** : non utilisé (chaîne nightly absente) ; remplacé par un
@@ -133,6 +137,8 @@ Interprétation (détails dans `benchmarks/README.md`) :
 | test d'horodatage supposant 1 ns (Windows : 100 ns) ; aide de test réservée à Linux | CI native Windows / macOS | corrigés |
 | image `macos-14` retirée par GitHub ; miroirs Zig en échec | CI | `macos-latest` ; Zig depuis PyPI |
 | `ruzstd` 0.8 (zstd Btrfs) : bombe de décompression, RUSTSEC-2026-0344 ; l'agent avait aussi déclaré à tort « aucune nouvelle dépendance » | `cargo deny` à l'intégration | `ruzstd` 0.9.1 ; labo zstd revérifié (0 écart) |
+| `--fat-utc-offset` : panique sur certaines entrées non ASCII ; `i32::MIN` passait la borne ; décalage non inscrit au journal | revue adversariale | corrigés, testés |
+| decmpfs : amplification mémoire (256 fichiers × 16 MiB en cache) | revue adversariale | cache borné à 64 KiB par fichier |
 | 10 défauts majeurs dans les 4 nouveaux lecteurs et NTFS (débordements, boucles, données périmées, contrôles manquants) | revue adversariale par agent | corrigés avec un test qui échouait avant |
 
 ## 6. Décisions principales
@@ -146,8 +152,17 @@ optionnel ro/nosuid/nodev · 0009 validation par oracles indépendants ·
 0010 lecteurs APFS/HFS+/Btrfs/XFS écrits dans le projet.
 
 Décisions du propriétaire : projet open source sous `MIT OR Apache-2.0`
-(fichiers ajoutés) ; dépôt public `devutils-org/fsbridge`. Reste à décider :
-le signalement en amont des défauts de la crate `ntfs` (publication externe).
+(fichiers ajoutés) ; dépôt public `devutils-org/fsbridge`. Signalements en
+amont validés par le propriétaire, chacun reproduit sans FSBridge puis
+contre-vérifié :
+
+| Défaut | Statut |
+|---|---|
+| btrfs-progs : `mkfs --rootdir` sous musl ignore tout au-delà de 32 niveaux | issue kdave/btrfs-progs#1251 |
+| crate `ntfs` : paniques sur structures hostiles | déjà corrigé par la PR #42 (non fusionnée) : commentaire de confirmation |
+| crate `ntfs` : `initialized_size` ignoré | nouveau ; courriel privé au mainteneur avec correctif (à envoyer par le propriétaire) |
+| xfsprogs : `xfs_db rdump` écrit en zéros les xattrs distantes | nouveau ; correctif pour linux-xfs (à envoyer par le propriétaire) |
+| ntfs-3g : écriture compressée | déjà signalé (#242), corrigé en 2026.12.17 : rien à envoyer |
 
 ## 7. Respect des contraintes
 
@@ -173,12 +188,13 @@ images de test APFS téléchargées dans `fixtures/generated/` (ignoré par git)
 ## 8. Travail restant (par priorité)
 
 1. Laboratoire macOS : images APFS/HFS+ peuplées écrites par macOS
-   (multi-niveaux, liens physiques, creux, compression), puis decmpfs.
+   (multi-niveaux, liens physiques, creux, compression), pour valider decmpfs
+   sur de vrais fichiers compressés.
 2. Essais manuels sur un vrai Windows et un vrai Mac (copie depuis de vraies
    clés/disques en lecture seule) ; `scan` macOS/Windows.
 3. Plan de transfert en flux pour les arbres de plusieurs millions d'entrées.
 4. Btrfs multi-périphériques, XFS temps réel, choix du sous-volume Btrfs.
-5. Signaler les défauts de `ntfs` en amont (avec ton accord).
+5. Suivre les signalements en amont (section 6).
 6. Montage macOS/Windows.
 7. Écriture FAT/exFAT vers images jetables, validée par `fsck`, jamais par
    défaut sur un disque physique.

@@ -5,10 +5,12 @@ Priorités proposées, de la plus utile à la plus lointaine.
 ## Court terme
 1. **Laboratoire macOS** (`hdiutil create -fs APFS`, `ditto`) : images APFS
    et HFS+ peuplées écrites par macOS (arbres multi-niveaux, liens physiques,
-   creux, compression) pour remplacer les images synthétiques ; puis decmpfs
-   (zlib/lzvn/lzfse) et instantanés APFS.
-2. **NTFS** : signaler en amont les paniques et `initialized_size` de la
-   crate `ntfs` (avec l'accord du propriétaire du projet).
+   creux, compression) pour remplacer les images synthétiques, et valider
+   decmpfs (fait, mais seulement sur images synthétiques) sur de vrais
+   fichiers compressés par macOS ; puis instantanés APFS.
+2. **Amont** : suivre les signalements (crate `ntfs` : PR #42 et
+   `initialized_size` ; btrfs-progs #1251 ; xfsprogs `rdump`) et retirer nos
+   contournements quand les versions corrigées sortent.
 3. **Tests natifs** : la CI exécute les tests sur macOS et Windows ;
    implémenter `scan` (IOKit / SetupAPI) ; valider `platform.rs` Windows
    (horodatages, attributs, ADS) sur une vraie machine.
@@ -16,7 +18,8 @@ Priorités proposées, de la plus utile à la plus lointaine.
    entrée en mémoire).
 
 ## Moyen terme
-5. exFAT up-case, FAT : fuseau horaire configurable.
+5. FAT/exFAT : vérifier le repli de casse face à Windows ; retirer le point
+   final des noms comme Linux et Windows.
 6. Btrfs multi-périphériques (RAID1/10), XFS temps réel ; lecture des
    instantanés/sous-volumes Btrfs au choix de l'utilisateur.
 7. Montage macOS (macFUSE/FSKit) testé ; Windows (WinFsp) en lecture seule.

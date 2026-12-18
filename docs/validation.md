@@ -16,6 +16,9 @@ utilisé.**
 | `cargo test -p fsbridge-btrfs --test lab_btrfs -- --ignored` | Btrfs : 11 variantes mkfs contre `btrfs restore` et la source | Docker (`--privileged` seulement pour l'image noyau, et seulement si btrfs est déjà chargé) |
 | `cargo test -p fsbridge-xfs --test lab_xfs -- --ignored` | XFS : variantes v4/v5 contre `xfs_db rdump`, `xfs_repair -n`, `getfattr` | Docker |
 | `cargo test -p fsbridge-ntfs --test ntfs_features -- --ignored` | NTFS : LZNT1, creux (plages contre `ntfsinfo`), recherche insensible à la casse contre lowntfs-3g | Docker |
+| `cargo test -p fsbridge-fat --test case_tz` | recherche insensible à la casse FAT/exFAT et `--fat-utc-offset` contre les réponses enregistrées du noyau, de mtools et de fsck.exfat | — |
+| `cargo test -p fsbridge-cli --test lab_foreign fat_exfat_case -- --ignored` | régénère et compare ces réponses (`FSBRIDGE_UPDATE_FIXTURES=1` met à jour les fixtures) | Docker (`--privileged` seulement pour attacher des images jetables en boucle) |
+| `cargo test -p fsbridge-apfs --test decmpfs -- --ignored` et `cargo test -p fsbridge-hfsplus --test decmpfs -- --ignored` | decmpfs : compresseurs indépendants (zlib Python, lzfse d'Apple), libfsapfs, libfshfs, hfsfuse | Docker |
 | `scripts/lab.sh [--quick]` | fmt, clippy `-D warnings`, tous les tests, labo étranger, fuzz court | Docker (sinon sauté, affiché) |
 | `scripts/fuzz.sh <dir-images> [N] [graines]` | fuzz par mutation de toutes les images d'un répertoire | — |
 | `scripts/cross.sh [image]` | matrice de compilation croisée + tests de fumée émulés | zig, cargo-zigbuild, Docker |
@@ -48,6 +51,8 @@ xattrs `user.*` (dont 900 octets), un dépôt git à dates fixes.
 | HFS+/HFSX | `xorriso -hfsplus` (libisofs), `mkfs.hfsplus`, images dfvfs | hfsfuse ; The Sleuth Kit ; `fsck.hfsplus` |
 | Btrfs | `mkfs.btrfs --rootdir` (11 variantes : sommes xxhash/sha256/blake2, nœuds 4k/64k, zlib/lzo/zstd, DUP, mixte, sous-volumes) | `btrfs restore` ; manifeste de la source ; `btrfs check --readonly` |
 | XFS | `mkfs.xfs -p` (v4, v5, blocs 512 o à 64 KiB, répertoires 8k, inodes 2k) + images éditées (journal sale, ACL) | `xfs_db rdump` ; `xfs_repair -n` ; `getfattr` ; source |
+| FAT/exFAT (casse, fuseau) | `mkfs.vfat`/`mkfs.exfat` + noms Unicode (grec, cyrillique, ß/ẞ, ı/İ, pleine chasse, alias 8.3), tables up-case modifiées | pilotes noyau vfat/exfat montés en lecture seule (`time_offset=`), mtools, fsck.exfat |
+| decmpfs (APFS, HFS+) | constructeur synthétique APFS, volumes HFS+ fabriqués à la main ; flux produits par zlib (Python) et lzfse d'Apple | libfsapfs, libfshfs, hfsfuse ; contenu d'origine |
 | montage | `fsbridge mount` | lecture directe de la même image |
 | transfert | moteur | arbre attendu ; hachages ; `verify` |
 
@@ -63,8 +68,8 @@ bon octet avec hachages corrects.
 
 ## Résultats (2026-12-18, Linux x86_64, `main` après fusion des 5 chantiers)
 
-- `cargo test --workspace` : 146 tests réussis, 0 échec, 12 ignorés (labos
-  Docker, lancés séparément : tous réussis).
+- `cargo test --workspace` : 193 tests réussis, 0 échec, 15 ignorés (labos
+  Docker, lancés séparément).
 - CI GitHub : Linux, Windows et macOS natifs au vert.
 - ext4 : 11 variantes × 494 entrées, 0 écart ; GPT et MBR à 2 partitions.
 - FAT/exFAT/NTFS : 0 écart (voir `docs/capabilities.md`).
@@ -91,5 +96,24 @@ bon octet avec hachages corrects.
   `xfs_db rdump`, 309 xattrs (tous espaces de noms) contre `getfattr`, 0
   écart. `xfs_db rdump` (xfsprogs 7.3) écrit en zéros les valeurs d'xattrs
   distantes : ces valeurs sont vérifiées contre la source seulement.
+- FAT/exFAT, casse : 43 recherches. FAT contre vfat noyau : 30/43 identiques ;
+  les 13 écarts forment une liste vérifiée (10 replis non ASCII confirmés par
+  mtools — vfat est monté en `iocharset=ascii` —, 2 noms ambigus refusés, le
+  point final). FAT contre mtools : 37/43 (ẞ↔ß et ı↔I selon la libc, 4 noms en
+  collision). exFAT contre exfat noyau : 42/43 (le point final), aussi avec une
+  table up-case modifiée (ж→З), qui change bien le résultat. NameHash faux :
+  3 recherches signalées corrompues (le noyau ne trouve rien). 4 tables
+  inutilisables : jamais un autre fichier que le noyau ; 17 variantes refusées
+  par image.
+- FAT/exFAT, fuseau : 210 lignes (image, décalage, fichier) identiques au
+  noyau avec `time_offset=0/120/-330` (FAT) et `0/120` (exFAT).
+- decmpfs : 20 flux de compresseurs indépendants décodés à l'identique ; APFS
+  41 fichiers et HFS+ 40 fichiers tous identiques à l'original. Accord avec
+  les lecteurs indépendants : chaque type décodé, sauf le type 1, est identique
+  octet pour octet à au moins l'un d'eux. Les écarts suivent des règles
+  vérifiées dans leur source : libfsapfs ne lit ni le type 1 ni le type 12,
+  libfshfs n'a pas de type 1, hfsfuse n'a pas les types 1, 9 et 10. Le type 1
+  n'est vérifié que contre l'original. Fuzz par mutation : 6 000 + 300 + 300
+  mutants, 0 panique. **Aucune image écrite par macOS** n'a pu servir.
 - Fuzz : 0 panique échappée (voir `docs/security.md`), y compris par
   mutation des vraies images APFS (100 000 mutants), HFS+, Btrfs, XFS et NTFS.

@@ -48,7 +48,7 @@ jobs:
       - run: cargo test -p fsbridge-cli --test lab_foreign -- --ignored
 
   lab-backends:
-    # NTFS features, Btrfs, XFS, HFS+, APFS against independent oracles
+    # NTFS features, Btrfs, XFS, HFS+, APFS (incl. decmpfs) against independent oracles
     # (ntfs-3g/ntfsinfo, btrfs restore, xfs_db/getfattr, hfsfuse/TSK,
     # libfsapfs) in throw-away Alpine containers.
     runs-on: ubuntu-24.04
@@ -59,7 +59,7 @@ jobs:
           - "-p fsbridge-ntfs --test ntfs_features -- --ignored"
           - "-p fsbridge-btrfs --test lab_btrfs -- --ignored"
           - "-p fsbridge-xfs --test lab_xfs -- --ignored"
-          - "-p fsbridge-hfsplus --test lab_docker -- --ignored"
+          - "-p fsbridge-hfsplus -- --include-ignored --skip fold_matches_reference_table"
           - "-p fsbridge-apfs -- --include-ignored"
     steps:
       - uses: actions/checkout@v4
