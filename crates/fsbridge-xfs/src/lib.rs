@@ -13,7 +13,8 @@
 //! symlink blocks), together with the owner/UUID/block-number self checks.
 //!
 //! Not supported: files on the realtime device are refused, the log is
-//! **never replayed**, directory hash indexes (leaf/node blocks) are not
+//! **never replayed** (a dirty log, i.e. a volume that was not cleanly
+//! unmounted, is detected and reported as a warning), directory hash indexes (leaf/node blocks) are not
 //! read (names are listed from data blocks and looked up linearly), quota
 //! and other metadata inodes are not exposed, and there is no write support.
 
@@ -25,6 +26,7 @@ mod bmap;
 mod crc;
 mod dir;
 mod inode;
+mod log;
 mod sb;
 
 use bmap::Extent;
@@ -44,7 +46,10 @@ const SYMLINK_MAXLEN: u64 = 1024;
 /// Remote symlink / attribute value block header size (v5).
 const RMT_HDR: usize = 56;
 const SYMLINK_MAGIC: u32 = 0x5853_4C4D; // "XSLM"
+/// Extent maps kept in the cache, and their total size in extents
+/// (32 bytes each): the cache never holds more than 32 MiB, whatever the image.
 const EXTENT_CACHE: usize = 256;
+const EXTENT_CACHE_BUDGET: usize = 1 << 20;
 /// Directory entries returned for one directory (memory bound).
 const MAX_DIR_ENTRIES: usize = 1 << 24;
 /// Attribute leaves followed for one inode.
@@ -69,10 +74,38 @@ impl Default for XfsOptions {
     }
 }
 
-type ExtentCache = (
-    HashMap<(u64, ForkKind), Arc<Vec<Extent>>>,
-    VecDeque<(u64, ForkKind)>,
-);
+/// Small FIFO cache of decoded extent maps, bounded both in entries and in
+/// total extents (a hostile v4 image can make many inodes share one huge
+/// BMBT, so a per-map bound alone is not enough).
+#[derive(Default)]
+struct ExtentCache {
+    maps: HashMap<(u64, ForkKind), Arc<Vec<Extent>>>,
+    order: VecDeque<(u64, ForkKind)>,
+    extents: usize,
+}
+
+impl ExtentCache {
+    fn get(&self, key: &(u64, ForkKind)) -> Option<Arc<Vec<Extent>>> {
+        self.maps.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: (u64, ForkKind), v: Arc<Vec<Extent>>) {
+        if v.len() > EXTENT_CACHE_BUDGET / 4 || self.maps.contains_key(&key) {
+            return; // huge maps are rebuilt on demand, never cached
+        }
+        while self.order.len() >= EXTENT_CACHE || self.extents + v.len() > EXTENT_CACHE_BUDGET {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(o) = self.maps.remove(&old) {
+                self.extents -= o.len();
+            }
+        }
+        self.extents += v.len();
+        self.order.push_back(key);
+        self.maps.insert(key, v);
+    }
+}
 
 pub struct XfsFs {
     dev: DeviceRef,
@@ -143,13 +176,21 @@ impl XfsFs {
                 dev.size()
             ));
         }
+        match fs_log_state(&dev, &sb) {
+            log::LogState::Clean => {}
+            log::LogState::Dirty(m) => warnings.push(format!(
+                "log is dirty (volume not cleanly unmounted): the log is NOT replayed, \
+                 changes still in it are missing ({m})"
+            )),
+            log::LogState::Unknown(m) => warnings.push(format!("log state not checked: {m}")),
+        }
         let mut fs = Self {
             dev,
             sb,
             opts,
             warnings,
             counters: None,
-            extent_cache: Mutex::new((HashMap::new(), VecDeque::new())),
+            extent_cache: Mutex::new(ExtentCache::default()),
         };
         fs.counters = fs.scan_ags();
         let root = fs.live_inode(fs.sb.rootino)?;
@@ -207,18 +248,26 @@ impl XfsFs {
     }
 
     fn daddr(&self, lin: u64) -> u64 {
-        lin * (self.bs() / 512)
+        lin.saturating_mul(self.bs() / 512)
     }
 
-    fn read_block(&self, lin: u64) -> Result<Vec<u8>> {
+    /// Byte offset of linear block `lin` (plus `extra` bytes), refusing
+    /// anything outside the data device. The superblock check bounds
+    /// `dblocks * block_size`, so valid blocks never overflow.
+    fn byte_off(&self, lin: u64, extra: u64) -> Result<u64> {
         if lin >= self.sb.dblocks {
             return Err(FsError::corrupt(format!(
                 "xfs: block {lin} outside the data device"
             )));
         }
-        Ok(self
-            .dev
-            .read_vec(lin * self.bs(), self.sb.block_size as usize)?)
+        lin.checked_mul(self.bs())
+            .and_then(|b| b.checked_add(extra))
+            .ok_or_else(|| FsError::corrupt(format!("xfs: block {lin}: byte offset overflow")))
+    }
+
+    fn read_block(&self, lin: u64) -> Result<Vec<u8>> {
+        let off = self.byte_off(lin, 0)?;
+        Ok(self.dev.read_vec(off, self.sb.block_size as usize)?)
     }
 
     pub fn read_inode(&self, ino: u64) -> Result<Inode> {
@@ -259,8 +308,8 @@ impl XfsFs {
         let key = (inode.ino, kind);
         {
             let c = self.extent_cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(v) = c.0.get(&key) {
-                return Ok(v.clone());
+            if let Some(v) = c.get(&key) {
+                return Ok(v);
             }
         }
         let fork = inode.fork(kind).unwrap_or(&[]);
@@ -279,14 +328,10 @@ impl XfsFs {
             }
         };
         let ext = Arc::new(ext);
-        let mut c = self.extent_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if c.1.len() >= EXTENT_CACHE {
-            if let Some(old) = c.1.pop_front() {
-                c.0.remove(&old);
-            }
-        }
-        c.1.push_back(key);
-        c.0.insert(key, ext.clone());
+        self.extent_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, ext.clone());
         Ok(ext)
     }
 
@@ -313,7 +358,8 @@ impl XfsFs {
             let idx = bmap::find(ext, lblk);
             match ext.get(idx) {
                 Some(e) if e.off <= lblk => {
-                    let avail = (e.off + e.len - lblk) * bs - in_blk;
+                    // lblk lies inside the extent, so e.off + e.len - lblk <= e.len < 2^21.
+                    let avail = (e.off + e.len - lblk).saturating_mul(bs) - in_blk;
                     let n = avail.min(left) as usize;
                     if e.unwritten {
                         if !holes_ok {
@@ -323,7 +369,10 @@ impl XfsFs {
                         }
                         buf[done..done + n].fill(0);
                     } else {
-                        let phys = (e.block + (lblk - e.off)) * bs + in_blk;
+                        let lin = e.block.checked_add(lblk - e.off).ok_or_else(|| {
+                            FsError::corrupt(format!("xfs: inode {ino}: extent overflow"))
+                        })?;
+                        let phys = self.byte_off(lin, in_blk)?;
                         self.dev.read_at(phys, &mut buf[done..done + n])?;
                     }
                     done += n;
@@ -368,15 +417,17 @@ impl XfsFs {
         let want = (buf.len() as u64).min(inode.size - offset) as usize;
         let buf = &mut buf[..want];
         match inode.format {
-            fmt::LOCAL => {
-                let data = inode.fork(ForkKind::Data).unwrap_or(&[]);
-                for (i, b) in buf.iter_mut().enumerate() {
-                    *b = data.get(offset as usize + i).copied().unwrap_or(0);
-                }
-            }
+            // XFS never stores regular file data inline: the kernel inode
+            // verifier and xfs_repair both reject S_IFREG in local format.
             fmt::EXTENTS | fmt::BTREE => {
                 let ext = self.extents(inode, ForkKind::Data)?;
                 self.read_mapped(&ext, offset, buf, true, inode.ino)?;
+            }
+            fmt::LOCAL => {
+                return Err(FsError::corrupt(format!(
+                    "xfs: inode {}: regular file in local (inline) format",
+                    inode.ino
+                )))
             }
             f => {
                 return Err(FsError::corrupt(format!(
@@ -429,12 +480,30 @@ impl XfsFs {
                     }
                 }
                 let mut buf = vec![0u8; dbs as usize];
+                // Physical blocks already parsed: the same block mapped at
+                // several logical offsets passes every self-check (v5 daddr,
+                // owner, CRC) and would multiply the entries returned.
+                let mut phys_seen = HashSet::new();
                 for d in blocks {
                     let off = d * dbs;
                     self.read_mapped(&ext, off, &mut buf, false, inode.ino)?;
                     let first_lin = Self::map_block(&ext, off / bs).ok_or_else(|| {
                         FsError::corrupt(format!("xfs: dir inode {}: unmapped block", inode.ino))
                     })?;
+                    for k in 0..dbs / bs {
+                        let lin = Self::map_block(&ext, off / bs + k).ok_or_else(|| {
+                            FsError::corrupt(format!(
+                                "xfs: dir inode {}: unmapped block",
+                                inode.ino
+                            ))
+                        })?;
+                        if !phys_seen.insert(lin) {
+                            return Err(FsError::corrupt(format!(
+                                "xfs: dir inode {}: block {lin} mapped twice",
+                                inode.ino
+                            )));
+                        }
+                    }
                     dir::parse_data_block(
                         &buf,
                         self.sb.is_v5(),
@@ -527,7 +596,11 @@ impl XfsFs {
                     if e.unwritten {
                         return bad("unwritten extent");
                     }
-                    let buf = self.dev.read_vec(e.block * self.bs(), len as usize * bs)?;
+                    let end = e.block.saturating_add(len - 1);
+                    self.byte_off(end, 0)?;
+                    let buf = self
+                        .dev
+                        .read_vec(self.byte_off(e.block, 0)?, len as usize * bs)?;
                     let want = (buf.len() - RMT_HDR).min(size - out.len());
                     if be::u32_at(&buf, 0) != SYMLINK_MAGIC
                         || be::u32_at(&buf, 4) as usize != out.len()
@@ -682,6 +755,24 @@ impl XfsFs {
     }
 }
 
+/// State of the internal log (see `log::state`).
+fn fs_log_state(dev: &DeviceRef, sb: &sb::Superblock) -> log::LogState {
+    if sb.logstart == 0 {
+        return log::LogState::Unknown("external log device: its state is not checked".into());
+    }
+    let Some(base) = sb
+        .fsb_to_linear(sb.logstart, u64::from(sb.logblocks))
+        .and_then(|lin| lin.checked_mul(u64::from(sb.block_size)))
+    else {
+        return log::LogState::Unknown("log location or size invalid".into());
+    };
+    let nbb = u64::from(sb.logblocks) * u64::from(sb.block_size) / 512;
+    log::state(nbb, &|bb| {
+        let off = bb.checked_mul(512)?.checked_add(base)?;
+        dev.read_vec(off, 512).ok()
+    })
+}
+
 pub fn xfs_capabilities() -> Capabilities {
     Capabilities {
         filesystem: "xfs".into(),
@@ -714,7 +805,9 @@ pub fn xfs_capabilities() -> Capabilities {
         max_file_size: Some(i64::MAX as u64),
         names: NameRules::posix(),
         notes: vec![
-            "the log is never replayed (read-only)".into(),
+            "the log is never replayed (read-only); a dirty log (unclean unmount) is reported \
+             as a volume warning"
+                .into(),
             "CRC32C verified on all v5 metadata read (superblock, AG headers, inodes, bmbt, \
              directory data, attribute and remote blocks); v4 volumes have no checksums"
                 .into(),
@@ -951,6 +1044,245 @@ mod tests {
             if let Ok(fs) = XfsFs::open(dev) {
                 walk(&fs);
             }
+        }
+    }
+
+    /// Minimal v4 volume (4 KiB blocks, 256 B inodes, one 64-block AG,
+    /// ftype): root inode 16 at block 1 holds a shortform directory listing
+    /// `entries` (name, inode); inodes 17.. live in the same block. The
+    /// caller writes those inodes with `put_inode`.
+    fn tiny_v4(entries: &[(&str, u32)]) -> Vec<u8> {
+        let bs = 4096usize;
+        let mut d = vec![0u8; 16 * bs];
+        put32(&mut d, 0, sb::XFS_SB_MAGIC);
+        put32(&mut d, 4, bs as u32);
+        put64(&mut d, 8, 16);
+        put64(&mut d, 0x38, 16);
+        put32(&mut d, 0x54, 64);
+        put32(&mut d, 0x58, 1);
+        put16(&mut d, 0x64, 4 | sb::version::DIRV2 | sb::version::MOREBITS);
+        put16(&mut d, 0x66, 512);
+        put16(&mut d, 0x68, 256);
+        put16(&mut d, 0x6A, 16);
+        d[0x78] = 12;
+        d[0x79] = 9;
+        d[0x7A] = 8;
+        d[0x7B] = 4;
+        d[0x7C] = 6;
+        put32(&mut d, 0xC8, sb::features2::FTYPE);
+        let mut sf = vec![entries.len() as u8, 0, 0, 0, 0, 16];
+        for (i, (name, ino)) in entries.iter().enumerate() {
+            sf.push(name.len() as u8);
+            sf.extend_from_slice(&((48 + 16 * i) as u16).to_be_bytes());
+            sf.extend_from_slice(name.as_bytes());
+            sf.push(1);
+            sf.extend_from_slice(&ino.to_be_bytes());
+        }
+        put_inode(&mut d, 16, 0x41ED, fmt::LOCAL, sf.len() as u64, &sf);
+        d
+    }
+
+    fn put_inode(d: &mut [u8], ino: u64, mode: u16, format: u8, size: u64, fork: &[u8]) {
+        let o = 4096 + (ino as usize - 16) * 256;
+        put16(d, o, inode::INODE_MAGIC);
+        put16(d, o + 2, mode);
+        d[o + 4] = 2;
+        d[o + 5] = format;
+        put32(d, o + 16, 1);
+        put64(d, o + 56, size);
+        d[o + 100..o + 100 + fork.len()].copy_from_slice(fork);
+    }
+
+    /// Packed extent record: `len` blocks at logical block `off`, fsblock `fsb`.
+    fn bmbt_rec(off: u64, fsb: u64, len: u64) -> [u8; 16] {
+        let mut r = [0u8; 16];
+        r[..8].copy_from_slice(&((off << 9) | (fsb >> 43)).to_be_bytes());
+        r[8..].copy_from_slice(&(((fsb & ((1 << 43) - 1)) << 21) | len).to_be_bytes());
+        r
+    }
+
+    fn open_mem(d: Vec<u8>) -> Result<XfsFs> {
+        XfsFs::open_with(
+            Arc::new(MemDevice::new(d)),
+            XfsOptions {
+                verify_checksums: true,
+                cache_pages: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn tiny_v4_lists_and_reads() {
+        // Positive control for the builders used below.
+        let mut d = tiny_v4(&[("f", 17)]);
+        let ext = bmbt_rec(0, 5, 1);
+        put_inode(&mut d, 17, 0x81A4, fmt::EXTENTS, 5, &ext);
+        put32(&mut d, 4096 + 256 + 76, 1);
+        d[5 * 4096..5 * 4096 + 5].copy_from_slice(b"hello");
+        let fs = open_mem(d).unwrap();
+        let e = fs.read_dir(fs.root()).unwrap();
+        assert_eq!(e.len(), 1);
+        let mut b = [0u8; 16];
+        assert_eq!(fs.read_at(17, 0, &mut b).unwrap(), 5);
+        assert_eq!(&b[..5], b"hello");
+    }
+
+    #[test]
+    fn regular_file_in_local_format_is_refused() {
+        // The kernel verifier and xfs_repair reject S_IFREG + LOCAL: reading
+        // it must fail, not return the literal area padded with zeros.
+        let mut d = tiny_v4(&[("f", 17)]);
+        put_inode(&mut d, 17, 0x81A4, fmt::LOCAL, 65536, b"inline?");
+        let fs = open_mem(d).unwrap();
+        let mut b = [0u8; 64];
+        match fs.read_at(17, 0, &mut b) {
+            Err(FsError::Corrupt(m)) => assert!(m.contains("local"), "{m}"),
+            other => panic!("local regular file read: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn directory_block_mapped_twice_is_refused() {
+        // Logical dir blocks 0 and 1 both map to physical block 5: every
+        // self-check passes for both, so without the duplicate check the
+        // entries would be listed twice (memory amplification).
+        let mut d = tiny_v4(&[("dir", 17)]);
+        let mut ext = bmbt_rec(0, 5, 1).to_vec();
+        ext.extend_from_slice(&bmbt_rec(1, 5, 1));
+        put_inode(&mut d, 17, 0x41ED, fmt::EXTENTS, 8192, &ext);
+        put32(&mut d, 4096 + 256 + 76, 2);
+        let b = 5 * 4096;
+        put32(&mut d, b, dir::DATA_MAGIC_V4);
+        put64(&mut d, b + 16, 16); // entry "a" -> inode 16
+        d[b + 24] = 1;
+        d[b + 25] = b'a';
+        d[b + 26] = 2;
+        put16(&mut d, b + 30, 16);
+        put16(&mut d, b + 32, 0xFFFF);
+        put16(&mut d, b + 34, 4096 - 32);
+        // Control: one mapping lists one entry.
+        let mut one = d.clone();
+        put32(&mut one, 4096 + 256 + 76, 1);
+        put64(&mut one, 4096 + 256 + 56, 4096);
+        let fs = open_mem(one).unwrap();
+        assert_eq!(fs.read_dir(17).unwrap().len(), 1);
+        let fs = open_mem(d).unwrap();
+        match fs.read_dir(17) {
+            Err(FsError::Corrupt(m)) => assert!(m.contains("mapped twice"), "{m}"),
+            other => panic!("aliased dir block accepted: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bmbt_block_referenced_twice_is_refused() {
+        // v4 BMBT blocks have no owner field: a root pointing twice at the
+        // same leaf must be refused before its records are decoded again.
+        let mut d = tiny_v4(&[("f", 17)]);
+        let mut root = vec![0u8; 156];
+        put16(&mut root, 0, 1); // level
+        put16(&mut root, 2, 2); // numrecs
+        put64(&mut root, 12, 1); // key[1]
+        put64(&mut root, 76, 6); // ptr[0]
+        put64(&mut root, 84, 6); // ptr[1]
+        put_inode(&mut d, 17, 0x81A4, fmt::BTREE, 8192, &root);
+        put32(&mut d, 4096 + 256 + 76, 2);
+        let b = 6 * 4096;
+        put32(&mut d, b, 0x424D_4150);
+        put16(&mut d, b + 6, 1);
+        put64(&mut d, b + 8, u64::MAX);
+        put64(&mut d, b + 16, u64::MAX);
+        d[b + 24..b + 40].copy_from_slice(&bmbt_rec(0, 5, 1));
+        let fs = open_mem(d).unwrap();
+        let mut buf = [0u8; 16];
+        match fs.read_at(17, 0, &mut buf) {
+            Err(FsError::Corrupt(m)) => assert!(m.contains("referenced twice"), "{m}"),
+            other => panic!("shared bmbt leaf accepted: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn extent_cache_is_bounded_in_total_extents() {
+        let mut c = ExtentCache::default();
+        let map = |n: usize| {
+            Arc::new(vec![
+                Extent {
+                    off: 0,
+                    block: 0,
+                    len: 1,
+                    unwritten: false
+                };
+                n
+            ])
+        };
+        for ino in 0..EXTENT_CACHE as u64 * 4 {
+            c.insert((ino, ForkKind::Data), map(EXTENT_CACHE_BUDGET / 8));
+            assert!(c.extents <= EXTENT_CACHE_BUDGET);
+            assert_eq!(c.extents, c.maps.values().map(|v| v.len()).sum::<usize>());
+            assert_eq!(c.order.len(), c.maps.len());
+        }
+        assert_eq!(c.maps.len(), 8);
+        // A map too large for the cache is not kept.
+        c.insert((u64::MAX, ForkKind::Attr), map(EXTENT_CACHE_BUDGET));
+        assert!(c.get(&(u64::MAX, ForkKind::Attr)).is_none());
+        for ino in 0..EXTENT_CACHE as u64 * 2 {
+            c.insert((ino, ForkKind::Attr), map(1));
+            assert!(c.maps.len() <= EXTENT_CACHE);
+        }
+    }
+
+    #[test]
+    fn geometry_overflowing_byte_offsets_is_refused() {
+        // Review finding: bs=64 KiB, agblocks=2^31, agcount=2^17+1 and
+        // dblocks=2^48+100 make (2^48+2)*65536 wrap to 131072, so a read of
+        // a file extent at linear block 2^48+2 silently returned block 2.
+        let bs = 65536usize;
+        let mut d = vec![0u8; 3 * bs];
+        put32(&mut d, 0, sb::XFS_SB_MAGIC);
+        put32(&mut d, 4, bs as u32);
+        let agblocks: u64 = 1 << 31;
+        put64(&mut d, 8, (1u64 << 17) * agblocks + 100);
+        put64(&mut d, 0x38, 256);
+        put32(&mut d, 0x54, agblocks as u32);
+        put32(&mut d, 0x58, (1 << 17) + 1);
+        put16(&mut d, 0x64, 4 | sb::version::DIRV2 | sb::version::MOREBITS);
+        put16(&mut d, 0x66, 512);
+        put16(&mut d, 0x68, 256);
+        put16(&mut d, 0x6A, 256);
+        d[0x78] = 16;
+        d[0x79] = 9;
+        d[0x7A] = 8;
+        d[0x7B] = 8;
+        d[0x7C] = 31;
+        put32(&mut d, 0xC8, sb::features2::FTYPE);
+        let r = bs;
+        put16(&mut d, r, inode::INODE_MAGIC);
+        put16(&mut d, r + 2, 0x41ED);
+        d[r + 4] = 2;
+        d[r + 5] = 1;
+        put32(&mut d, r + 16, 2);
+        put64(&mut d, r + 56, 15);
+        d[r + 100..r + 115].copy_from_slice(&[1, 0, 0, 0, 1, 0, 1, 0, 0x30, b'f', 1, 0, 0, 1, 1]);
+        let f = bs + 256;
+        put16(&mut d, f, inode::INODE_MAGIC);
+        put16(&mut d, f + 2, 0x81A4);
+        d[f + 4] = 2;
+        d[f + 5] = 2;
+        put32(&mut d, f + 16, 1);
+        put64(&mut d, f + 56, 16);
+        put32(&mut d, f + 76, 1);
+        d[f + 100..f + 116].copy_from_slice(&bmbt_rec(0, ((1u64 << 17) << 31) | 2, 1));
+        d[2 * bs..3 * bs].fill(b'Z');
+        match XfsFs::open(Arc::new(MemDevice::new(d))) {
+            Err(FsError::Corrupt(m)) => assert!(m.contains("overflow"), "{m}"),
+            Ok(fs) => {
+                let mut b = [0u8; 16];
+                panic!(
+                    "opened; read_at -> {:?} {:?}",
+                    fs.read_at(257, 0, &mut b),
+                    b
+                )
+            }
+            Err(e) => panic!("unexpected error {e}"),
         }
     }
 

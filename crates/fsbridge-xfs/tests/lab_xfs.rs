@@ -161,6 +161,10 @@ fn xfs_images_match_independent_oracles() {
             repair.starts_with("rc=0"),
             "{name}: xfs_repair -n not clean:\n{repair}"
         );
+        // Oracle for the log state: xfs_logprint. mkfs leaves a clean log,
+        // and the reader must then not warn about it.
+        let logstate = std::fs::read_to_string(out.join(format!("{name}.logstate"))).unwrap();
+        assert!(logstate.contains("<CLEAN>"), "{name}: {logstate}");
         let img = out.join(format!("{name}.img"));
         let fs = open(&img);
         let info = fs.info();
@@ -416,6 +420,138 @@ fn xfs_images_match_independent_oracles() {
     eprintln!("{}", summary.join("\n"));
 }
 
+/// On-disk states mkfs.xfs -p cannot write, produced by
+/// scripts/xfs-fixture-helpers.py and judged by xfsprogs (xfs_repair -n,
+/// xfs_logprint, xfs_db rdump) and, for ACLs, by the kernel's own VFS
+/// encoding of the same ACLs (getfattr on tmpfs).
+#[test]
+#[ignore = "needs docker (builds images with xfsprogs in an Alpine container)"]
+fn xfs_extra_states_match_xfsprogs() {
+    use fsbridge_core::{ReaderExt, VPath};
+    let fx = fixtures();
+    let out = &fx.out;
+    let mut summary = Vec::new();
+    let acl_ref = parse_getfattr(
+        &std::fs::read_to_string(out.join("acl.ref")).unwrap(),
+        "/work/aclref",
+    );
+    assert_eq!(acl_ref["f"].len(), 1, "{acl_ref:?}");
+    assert_eq!(acl_ref["d"].len(), 2, "{acl_ref:?}");
+    for v in ["v5-1k", "v4-512"] {
+        let name = format!("extra-{v}");
+        // xfs_repair (fix mode) only rebuilt the free-space accounting: it
+        // must not have cleared any inode or directory entry we edited.
+        let fix = std::fs::read_to_string(out.join(format!("{name}.fix"))).unwrap();
+        assert!(
+            [
+                "cleared inode",
+                "junking entry",
+                "bad symlink",
+                "would have"
+            ]
+            .iter()
+            .all(|m| !fix.contains(m))
+                && fix.contains("claims free block"),
+            "{name}: xfs_repair changed more than free space:\n{fix}"
+        );
+        let repair = std::fs::read_to_string(out.join(format!("{name}.repair"))).unwrap();
+        assert!(repair.starts_with("rc=0"), "{name}: {repair}");
+        let fs = open(&out.join(format!("{name}.img")));
+        let info = fs.info();
+        assert!(
+            info.warnings.iter().all(|w| w.starts_with("v4 volume")),
+            "{name}: {:?}",
+            info.warnings
+        );
+        // Multi-block remote symlinks vs the source tree and vs rdump.
+        let got = common::manifest_of_reader(&fs, &[]).unwrap();
+        let opts = CompareOptions {
+            mode: true,
+            owner: true,
+            mtime_granularity_ns: 1,
+            xattrs: false,
+            hard_links: true,
+            dir_mtime: false,
+            ignore: vec![],
+        };
+        let src = load(&out.join(format!("{name}.src.json")));
+        let d = compare(&src, &got, &opts);
+        assert!(d.is_empty(), "{name} vs source: {d:#?}");
+        let rd = load(&out.join(format!("{name}.rdump.json")));
+        let d = compare(&rd, &got, &opts);
+        assert!(d.is_empty(), "{name} vs rdump: {d:#?}");
+        let bs = u64::from(info.block_size);
+        let hdr = if v.starts_with("v5") { 56 } else { 0 };
+        let mut multi = 0;
+        for (k, e) in &got.entries {
+            if let Some(t) = &e.link_target {
+                if t.len() as u64 > bs - hdr {
+                    multi += 1;
+                    assert_eq!(t, src.entries[k].link_target.as_ref().unwrap());
+                }
+            }
+        }
+        assert_eq!(multi, 3, "{name}: two-block symlinks checked");
+        // ACLs: on-disk SGI_ACL_* (raw bytes confirmed by rdump, which
+        // copies them as trusted.SGI_ACL_*) exposed in the kernel's VFS format.
+        let rd_x = parse_getfattr(
+            &std::fs::read_to_string(out.join(format!("{name}.rdump.xattrs"))).unwrap(),
+            &format!("/work/rd-{name}"),
+        );
+        for f in ["f", "d"] {
+            let n = fs
+                .resolve(&VPath::parse(&format!("/{f}")).unwrap(), false)
+                .unwrap();
+            let ours: BTreeMap<String, String> = fs
+                .xattrs(n)
+                .unwrap()
+                .into_iter()
+                .map(|x| (x.name, x.value.iter().map(|b| format!("{b:02x}")).collect()))
+                .collect();
+            assert_eq!(ours, acl_ref[f], "{name}: ACLs of {f} vs the kernel");
+            let raw: BTreeSet<&str> = rd_x[f].keys().map(String::as_str).collect();
+            let want: BTreeSet<&str> = if f == "f" {
+                ["trusted.SGI_ACL_FILE"].into()
+            } else {
+                ["trusted.SGI_ACL_FILE", "trusted.SGI_ACL_DEFAULT"].into()
+            };
+            assert_eq!(raw, want, "{name}: rdump view of {f}");
+        }
+        summary.push(format!(
+            "{name}: {} entries vs source and rdump, {multi} two-block symlinks, 3 ACLs vs kernel VFS encoding, 0 differences",
+            got.entries.len()
+        ));
+
+        // Log states, judged by xfs_logprint and xfs_repair -n.
+        let dirty_lp = std::fs::read_to_string(out.join(format!("dirty-{v}.logprint"))).unwrap();
+        let dirty_rp = std::fs::read_to_string(out.join(format!("dirty-{v}.repair"))).unwrap();
+        assert!(dirty_lp.contains("<DIRTY>"), "{dirty_lp}");
+        assert!(
+            dirty_rp.contains("valuable metadata changes in a log"),
+            "{dirty_rp}"
+        );
+        let fs = open(&out.join(format!("dirty-{v}.img")));
+        let w = fs.info().warnings;
+        assert!(
+            w.iter().any(|w| w.starts_with("log is dirty")),
+            "dirty-{v}: {w:?}"
+        );
+        assert_eq!(
+            common::manifest_of_reader(&fs, &[]).unwrap().entries.len(),
+            got.entries.len()
+        );
+        let c3 = std::fs::read_to_string(out.join(format!("cycle3-{v}.logprint"))).unwrap();
+        assert!(c3.contains("<CLEAN>"), "{c3}");
+        let fs = open(&out.join(format!("cycle3-{v}.img")));
+        let w3 = fs.info().warnings;
+        assert!(!w3.iter().any(|w| w.contains("log")), "cycle3-{v}: {w3:?}");
+        summary.push(format!(
+            "dirty-{v}: xfs_logprint DIRTY, reader warns; cycle3-{v}: xfs_logprint CLEAN, no log warning"
+        ));
+    }
+    eprintln!("{}", summary.join("\n"));
+}
+
 /// Device that applies in-memory byte patches over a read-only device and
 /// records which 512-byte sectors were read.
 #[derive(Debug)]
@@ -505,7 +641,13 @@ fn mutation_fuzz_real_images_never_panics() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(500);
     let mut report = Vec::new();
-    for name in ["v5-4k", "v5-1k", "v4-512-noftype"] {
+    for name in [
+        "v5-4k",
+        "v5-1k",
+        "v4-512-noftype",
+        "extra-v5-1k",
+        "dirty-v4-512",
+    ] {
         let img = fx.out.join(format!("{name}.img"));
         let base: DeviceRef = Arc::new(FileDevice::open(&img).unwrap());
         // Record the sectors a clean walk reads: mutations target metadata

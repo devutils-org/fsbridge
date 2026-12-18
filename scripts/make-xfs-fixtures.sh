@@ -19,17 +19,28 @@
 #   src.json / src512.json   manifests of the exact trees given to mkfs
 #   src.xattrs               getfattr dump (all namespaces, hex) of xfs_extra/
 #   <variant>.rdump.xattrs   same dump of the rdump output
+#   <variant>.logstate       `xfs_logprint -t` summary line (log head/tail/state)
 #   bad-symlink-1k.img       deliberately broken image (see the end of the script)
 #   variants.txt             "<name> <tree> <mkfs options>" per variant
+#   extra-{v5-1k,v4-512}.*   on-disk states mkfs.xfs -p cannot write, reached with
+#                            scripts/xfs-fixture-helpers.py and judged by xfsprogs:
+#                            two-block remote symlinks (one extent, or two
+#                            extents for long_1000/long_968), real SGI_ACL_FILE /
+#                            SGI_ACL_DEFAULT attributes (.acl.ref: the kernel's
+#                            VFS encoding of the same ACLs, from getfattr on tmpfs)
+#   dirty-*.img, cycle3-*.img  log states (dirty head record / wrapped clean log),
+#                            with .logprint and .repair from xfsprogs
 set -euo pipefail
 SRC=$(realpath "${1:?dataset dir}")
 OUT=$(realpath -m "${2:?out dir}")
 LAB=$(realpath "${3:?static fsbridge-lab binary}")
 mkdir -p "$OUT"
+HELPERS=$(realpath "$(dirname "$0")/xfs-fixture-helpers.py")
 docker run --rm --cap-add SYS_ADMIN --tmpfs /work:exec,size=3g \
   -e TZ=UTC -e HUID="$(id -u)" -e HGID="$(id -g)" \
-  -v "$SRC":/src:ro -v "$OUT":/out -v "$LAB":/lab:ro alpine:latest sh -euc '
-apk add -q xfsprogs xfsprogs-extra attr acl coreutils >/dev/null
+  -v "$SRC":/src:ro -v "$OUT":/out -v "$LAB":/lab:ro -v "$HELPERS":/helpers.py:ro alpine:latest sh -euc '
+apk add -q xfsprogs xfsprogs-extra attr acl coreutils python3 >/dev/null
+H="python3 /helpers.py"
 cd /work
 cp -a /src /work/src
 X=/work/src/xfs_extra
@@ -114,6 +125,7 @@ while read -r name tree opts; do
   { echo "rc=$rc"; cat /work/repair.log; } > /out/$name.repair
   mkdir /work/rd-$name
   xfs_db -r -c "rdump / /work/rd-$name" $img 2> /out/$name.rdump.log || true
+  xfs_logprint -t $img 2>&1 | grep "state:" > /out/$name.logstate || true
   /lab manifest /work/rd-$name > /out/$name.rdump.json
   getfattr -R -h -d -m - -e hex --absolute-names /work/rd-$name/xfs_extra > /out/$name.rdump.xattrs 2>/dev/null || true
   inspect $img /many /xfs_extra/bigdir /xfs_extra/blockdir /text /xfs_extra/attr_node.txt \
@@ -128,5 +140,63 @@ truncate -s 0 /out/bad-symlink-1k.img; truncate -s 400M /out/bad-symlink-1k.img
 mkfs.xfs -q -f -b size=1024 -p file=/work/bad /out/bad-symlink-1k.img
 set +e; xfs_repair -n /out/bad-symlink-1k.img > /work/repair.log 2>&1; rc=$?; set -e
 { echo "rc=$rc"; cat /work/repair.log; } > /out/bad-symlink-1k.repair
+
+# --- extra on-disk states (see xfs-fixture-helpers.py) -------------------------
+pat() { seq 1 2000 | tr -d "\n" | head -c $1; }
+mkdir -p /work/aclref/d && echo r > /work/aclref/f
+setfacl -m u:1234:rwx,g:55:r /work/aclref/f
+setfacl -m g:77:rwx /work/aclref/d && setfacl -d -m u:4321:rx,g::r /work/aclref/d
+getfacl -n /work/aclref/f > /work/f.acl; getfacl -n /work/aclref/d > /work/d.acl
+getfattr -h -d -m system. -e hex /work/aclref/f /work/aclref/d > /out/acl.ref
+for v in v5-1k v4-512; do
+  case $v in
+    v5-1k) opts="-b size=1024"; lens="969 1000 1023";;
+    v4-512) opts="-m crc=0 -b size=512 -i size=256"; lens="513 968 1023";;
+  esac
+  t=/work/extra-$v; mkdir -p $t/links; echo file > $t/f; mkdir $t/d
+  ln -s short $t/links/short
+  for n in $lens; do pat $n > /work/tgt-$n; ln -s "$(cat /work/tgt-$n)" $t/links/long_$n; done
+  chown -R 1000:1000 $t
+  /lab manifest $t > /out/extra-$v.src.json
+  img=/out/extra-$v.img
+  truncate -s 0 $img; truncate -s 400M $img
+  mkfs.xfs -q -f $opts -p file=$t $img
+  agblklog=$(xfs_db -r -c "sb 0" -c "print agblklog" $img | sed "s/.*= //")
+  free=$(xfs_db -r -c "freesp -d -a 1" $img | awk "NR>1 && \$3>=16 {print \$2; exit}")
+  k=0
+  for n in $lens; do
+    ino=$(xfs_db -r -c "path /links/long_$n" -c inode $img | sed "s/.*is //")
+    case $n in 1000|968) split=split;; *) split=;; esac
+    $H extend-symlink $img $ino /work/tgt-$n $(( (1 << agblklog) + free + 4 * k )) $split
+    k=$((k + 1))
+  done
+  m=$($H acl-marker /work/f.acl A f); xfs_db -x -c "path /f" -c "attr_set -r SGI_ACL_FILE $m" $img
+  $H acl $img $m /work/f.acl
+  m=$($H acl-marker /work/d.acl A d); xfs_db -x -c "path /d" -c "attr_set -r SGI_ACL_FILE $m" $img
+  $H acl $img $m /work/d.acl
+  m=$($H acl-marker /work/d.acl D d); xfs_db -x -c "path /d" -c "attr_set -r SGI_ACL_DEFAULT $m" $img
+  $H acl $img $m /work/d.acl
+  # The helper moved the symlink blocks: let xfs_repair rebuild the
+  # free-space btrees, then require a clean check.
+  xfs_repair $img > /out/extra-$v.fix 2>&1
+  set +e; xfs_repair -n $img > /work/repair.log 2>&1; rc=$?; set -e
+  { echo "rc=$rc"; cat /work/repair.log; } > /out/extra-$v.repair
+  mkdir /work/rd-extra-$v
+  xfs_db -r -c "rdump / /work/rd-extra-$v" $img 2> /out/extra-$v.rdump.log || true
+  /lab manifest /work/rd-extra-$v > /out/extra-$v.rdump.json
+  getfattr -h -d -m - -e hex /work/rd-extra-$v/f /work/rd-extra-$v/d > /out/extra-$v.rdump.xattrs 2>/dev/null || true
+  # Log states: dirty head record, and a clean log formatted to cycle 3
+  # (cycle 3 then cycle 2 blocks: the head is found by the cycle drop).
+  cp $img /out/dirty-$v.img
+  $H dirty-log /out/dirty-$v.img
+  cp $img /out/cycle3-$v.img
+  xfs_db -x -c "logformat -c 3" /out/cycle3-$v.img > /dev/null
+  for l in dirty cycle3; do
+    xfs_logprint -t /out/$l-$v.img > /out/$l-$v.logprint 2>&1 || true
+    set +e; xfs_repair -n /out/$l-$v.img > /work/repair.log 2>&1; rc=$?; set -e
+    { echo "rc=$rc"; cat /work/repair.log; } > /out/$l-$v.repair
+  done
+  echo "extra-$v: repair $(head -1 /out/extra-$v.repair), dirty: $(grep -o "state: <[A-Z]*>" /out/dirty-$v.logprint), cycle3: $(grep -o "state: <[A-Z]*>" /out/cycle3-$v.logprint)"
+done
 chown "$HUID:$HGID" /out/*
 '

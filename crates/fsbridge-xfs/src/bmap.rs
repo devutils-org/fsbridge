@@ -4,6 +4,7 @@ use crate::be::{u16_at, u32_at, u64_at};
 use crate::crc;
 use crate::sb::Superblock;
 use fsbridge_core::{FsError, Result};
+use std::collections::HashSet;
 
 const BMAP_MAGIC: u32 = 0x424D_4150; // "BMAP" (v4)
 const BMA3_MAGIC: u32 = 0x424D_4133; // "BMA3" (v5)
@@ -116,7 +117,7 @@ pub fn from_btree(
     }
     let ptr_base = 4 + maxrecs * 8;
     let mut out = Vec::with_capacity(nextents.min(1 << 16) as usize);
-    let mut visited = 0usize;
+    let mut visited = HashSet::new();
     for i in 0..numrecs {
         let ptr = u64_at(root, ptr_base + i * 8);
         walk(
@@ -148,16 +149,20 @@ fn walk(
     verify_crc: bool,
     read: &mut dyn FnMut(u64) -> Result<Vec<u8>>,
     out: &mut Vec<Extent>,
-    visited: &mut usize,
+    visited: &mut HashSet<u64>,
 ) -> Result<()> {
     let bad = |m: String| FsError::corrupt(format!("xfs: inode {ino}: bmbt block {fsb:#x}: {m}"));
-    *visited += 1;
-    if *visited > MAX_BTREE_BLOCKS {
+    if visited.len() >= MAX_BTREE_BLOCKS {
         return Err(bad("too many btree blocks".into()));
     }
     let lin = sb
         .fsb_to_linear(fsb, 1)
         .ok_or_else(|| bad("pointer outside the data device".into()))?;
+    // A tree reaches each block once: a repeated block is a loop or a
+    // shared subtree (memory amplification), never a valid BMBT.
+    if !visited.insert(lin) {
+        return Err(bad("block referenced twice".into()));
+    }
     let b = read(lin)?;
     let hdr = if sb.is_v5() {
         if u32_at(&b, 0) != BMA3_MAGIC {

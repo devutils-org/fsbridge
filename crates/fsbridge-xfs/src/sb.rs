@@ -100,6 +100,10 @@ pub struct Superblock {
     pub ro_compat: u32,
     pub incompat: u32,
     pub log_incompat: u32,
+    /// First block of the internal log (`xfs_fsblock_t`), 0 for an external log.
+    pub logstart: u64,
+    /// Log size in filesystem blocks.
+    pub logblocks: u32,
     /// `Some(ok)` on v5 volumes, `None` on v4 (no checksum).
     pub checksum_ok: Option<bool>,
 }
@@ -144,6 +148,8 @@ impl Superblock {
             ro_compat: 0,
             incompat: 0,
             log_incompat: 0,
+            logstart: u64_at(raw, 0x30),
+            logblocks: u32_at(raw, 0x60),
             checksum_ok: None,
         };
         let v = versionnum & 0xF;
@@ -212,6 +218,12 @@ impl Superblock {
         if self.dblocks > max || self.dblocks <= min {
             return bad("block count does not match AG geometry");
         }
+        // Every byte offset on the data device must fit in a signed 64-bit
+        // offset (the kernel bounds dblocks the same way); all the linear
+        // block -> byte conversions below rely on it.
+        if !matches!(self.dblocks.checked_mul(u64::from(bs)), Some(b) if b <= i64::MAX as u64) {
+            return bad("filesystem size overflows a 64-bit byte offset");
+        }
         if u32::from(self.dirblklog) > 16 || (bs as u64) << self.dirblklog > 65536 {
             return bad("invalid directory block size");
         }
@@ -258,7 +270,11 @@ impl Superblock {
 
     /// Byte offset of the start of allocation group `agno`.
     pub fn ag_offset(&self, agno: u32) -> u64 {
-        u64::from(agno) * u64::from(self.agblocks) * u64::from(self.block_size)
+        // Cannot overflow for agno < agcount once `validate` has bounded
+        // dblocks * block_size; saturate for any other caller.
+        u64::from(agno)
+            .saturating_mul(u64::from(self.agblocks))
+            .saturating_mul(u64::from(self.block_size))
     }
 
     /// Number of blocks in AG `agno` (the last one may be short).
@@ -291,8 +307,11 @@ impl Superblock {
         if ino == 0 || agno >= u64::from(self.agcount) || agbno >= self.ag_len(agno as u32) {
             return None;
         }
-        let blk = agno * u64::from(self.agblocks) + agbno;
-        Some(blk * u64::from(self.block_size) + idx * u64::from(self.inodesize))
+        let blk = agno
+            .checked_mul(u64::from(self.agblocks))?
+            .checked_add(agbno)?;
+        blk.checked_mul(u64::from(self.block_size))?
+            .checked_add(idx.checked_mul(u64::from(self.inodesize))?)
     }
 
     pub fn uuid_string(&self) -> String {
