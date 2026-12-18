@@ -341,7 +341,10 @@ mod tests {
         }
         #[test]
         fn systime_roundtrip(secs in -10_000_000_000i64..10_000_000_000, nanos in 0u32..1_000_000_000) {
-            let t = Timestamp::new(secs, nanos);
+            // SystemTime resolution is platform-defined: 1 ns on Unix,
+            // 100 ns on Windows (found by CI on windows-2022).
+            let res = if cfg!(windows) { 100 } else { 1 };
+            let t = Timestamp::new(secs, nanos - nanos % res);
             prop_assert_eq!(Timestamp::from_system_time(t.to_system_time().unwrap()), t);
         }
         #[test]

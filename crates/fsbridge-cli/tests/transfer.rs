@@ -367,12 +367,21 @@ fn windows_like_destination_translation_and_preserve_sidecar() {
     assert!(x.xattrs.iter().any(|x| x.name == "user.comment"));
     // Round trip: restore on a POSIX host (this directory really is POSIX).
     let bin = env!("CARGO_BIN_EXE_fsbridge");
-    let st = std::process::Command::new(bin)
+    let out = std::process::Command::new(bin)
         .args(["restore-metadata", "--names"])
         .arg(&dst)
-        .status()
+        .output()
         .unwrap();
-    assert!(st.code() == Some(0) || st.code() == Some(1));
+    let restore_log = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let st = out.status;
+    assert!(
+        st.code() == Some(0) || st.code() == Some(1),
+        "{restore_log}"
+    );
     assert_eq!(
         std::fs::read_link(dst.join("links/rel_link"))
             .unwrap()
@@ -382,7 +391,8 @@ fn windows_like_destination_translation_and_preserve_sidecar() {
     assert!(dst.join("hostile/a:b.txt").exists(), "name not restored");
     assert_eq!(
         xattr_get(&dst.join("xattr/tagged.txt"), "user.comment").as_deref(),
-        Some(&b"hello xattr"[..])
+        Some(&b"hello xattr"[..]),
+        "restore output:\n{restore_log}"
     );
 }
 

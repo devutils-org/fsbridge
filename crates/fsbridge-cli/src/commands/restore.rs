@@ -7,7 +7,7 @@
 use super::R;
 use crate::exit;
 use crate::output::{CliError, Out};
-use fsbridge_core::{FileType, FilesystemWriter, FsName, VPath};
+use fsbridge_core::{FileType, FilesystemWriter, VPath};
 use fsbridge_metadata::names;
 use fsbridge_metadata::sidecar::{unhex, Sidecar, SIDECAR_DIR};
 use fsbridge_native::NativeWriter;
@@ -178,14 +178,21 @@ pub fn restore(a: &RestoreArgs, out: &Out) -> R {
                     }
                     if let Err(err) = writer.set_xattr(&path, x) {
                         actions.push(format!("  xattr {} failed: {err}", x.name));
+                        failures += 1;
                     }
                 }
                 // xattrs do not change mtime, but re-apply times to be safe.
                 let _ = writer.apply_metadata(&path, &md, false);
+            } else if !e.xattrs.is_empty() {
+                // Never drop metadata silently.
+                actions.push(format!(
+                    "  {} xattr(s) not restored: destination does not support extended attributes",
+                    e.xattrs.len()
+                ));
+                failures += 1;
             }
         }
     }
-    let _ = FsName::new("x");
     if out.json {
         out.emit(&serde_json::json!({"sidecar": sc_path.display().to_string(), "actions": actions, "failures": failures, "dry_run": a.dry_run}));
     } else {
