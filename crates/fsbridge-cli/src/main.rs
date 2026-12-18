@@ -52,6 +52,19 @@ pub struct Cli {
     /// refuse a different value.
     #[arg(long, global = true, value_name = "±HH:MM", value_parser = parse_utc_offset, allow_hyphen_values = true)]
     fat_utc_offset: Option<i32>,
+    /// Another member device (image file or block device, opened read-only)
+    /// of a multi-device Btrfs volume; repeat for each member. The
+    /// location's own image is one member; order does not matter (members
+    /// are matched by filesystem uuid and devid). Recorded in the transfer
+    /// journal like --fat-utc-offset.
+    #[arg(long = "btrfs-device", global = true, value_name = "PATH")]
+    btrfs_device: Vec<std::path::PathBuf>,
+    /// Btrfs subvolume or snapshot to read instead of the default one: its
+    /// numeric id, or its path from the top level as `fsbridge subvolumes`
+    /// (or `btrfs subvolume list`) prints it; `/` = the top level (id 5).
+    /// Recorded in the transfer journal like --fat-utc-offset.
+    #[arg(long = "btrfs-subvol", global = true, value_name = "ID|PATH")]
+    btrfs_subvol: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -64,6 +77,8 @@ pub enum Cmd {
     Probe { device: String },
     /// Show volume information of a location.
     Info { location: String },
+    /// List the subvolumes and snapshots (and member devices) of a Btrfs volume.
+    Subvolumes { location: String },
     /// List a directory.
     Ls {
         location: String,
@@ -197,6 +212,7 @@ fn main() -> ExitCode {
     };
     let out = output::Out::new(cli.json, cli.quiet, cli.log_format == "json");
     commands::set_fat_utc_offset_arg(cli.fat_utc_offset);
+    commands::set_btrfs_args(cli.btrfs_device, cli.btrfs_subvol);
     let code = match commands::run(&cli.cmd, &out) {
         Ok(c) => c,
         Err(e) => {

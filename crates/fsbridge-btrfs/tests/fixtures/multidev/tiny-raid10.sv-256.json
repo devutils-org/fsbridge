@@ -1,0 +1,49 @@
+{
+  "entries": {
+    "after.txt": {
+      "kind": "file",
+      "size": 6,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1700000000,
+        0
+      ],
+      "blake3": "6a789ba0cce490491ada31c4febc0a33706d42725216fa47bc62d8a0199f76e2",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "link": {
+      "kind": "symlink",
+      "size": 10,
+      "mode": 511,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1797619530,
+        112450348
+      ],
+      "blake3": null,
+      "link_target": "../seq.txt",
+      "xattrs": {},
+      "link_group": null
+    },
+    "seq2.txt": {
+      "kind": "file",
+      "size": 14007,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1700000000,
+        0
+      ],
+      "blake3": "92c015bfff1b336338ded2bb2014893840050a9157ead13ab818c9e08f386a91",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    }
+  }
+}

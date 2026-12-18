@@ -356,6 +356,7 @@ fn fat_exfat_case_lookup_and_utc_offset_match_oracles() {
             None,
             &fsbridge_engine::OpenOptions {
                 fat_utc_offset_minutes: off,
+                ..Default::default()
             },
         )
         .unwrap()

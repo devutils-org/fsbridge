@@ -22,10 +22,30 @@ fn fat_utc_offset_arg() -> Option<i32> {
     FAT_UTC_OFFSET_ARG.get().copied().flatten()
 }
 
+/// `--btrfs-device` / `--btrfs-subvol` as given on the command line.
+#[derive(Debug, Default, Clone)]
+struct BtrfsArgs {
+    devices: Vec<std::path::PathBuf>,
+    subvolume: Option<String>,
+}
+
+static BTRFS_ARGS: std::sync::OnceLock<BtrfsArgs> = std::sync::OnceLock::new();
+
+pub fn set_btrfs_args(devices: Vec<std::path::PathBuf>, subvolume: Option<String>) {
+    let _ = BTRFS_ARGS.set(BtrfsArgs { devices, subvolume });
+}
+
+fn btrfs_args() -> BtrfsArgs {
+    BTRFS_ARGS.get().cloned().unwrap_or_default()
+}
+
 /// [`OpenOptions`] from the command line.
 pub fn cli_open_options() -> OpenOptions {
+    let b = btrfs_args();
     OpenOptions {
         fat_utc_offset_minutes: fat_utc_offset_arg().unwrap_or(0),
+        btrfs_devices: b.devices,
+        btrfs_subvolume: b.subvolume,
     }
 }
 
@@ -44,27 +64,54 @@ fn fmt_offset(minutes: i32) -> String {
 }
 
 /// [`OpenOptions`] for reopening the source of a journaled transfer: the
-/// offset recorded when it started. A different `--fat-utc-offset` is
-/// refused (`None` + error printed) rather than silently mixing timestamps
-/// read with two offsets in one transfer.
-pub fn journaled_open_options(recorded_minutes: i32, id: &str, out: &Out) -> Option<OpenOptions> {
-    match fat_utc_offset_arg() {
-        Some(m) if m != recorded_minutes => {
-            out.error(&CliError {
-                code: "usage".into(),
-                message: format!(
-                    "transfer {id} was started with --fat-utc-offset {}; it cannot be resumed or verified with {} \
-                     (omit the flag to use the recorded offset)",
-                    fmt_offset(recorded_minutes),
-                    fmt_offset(m)
-                ),
-            });
-            None
+/// FAT offset and Btrfs member devices / subvolume recorded when it
+/// started. A different `--fat-utc-offset`, `--btrfs-device` list or
+/// `--btrfs-subvol` is refused (`None` + error printed) rather than
+/// silently mixing data read in two ways in one transfer.
+pub fn journaled_open_options(
+    h: &fsbridge_transfer::journal::TransferHeader,
+    id: &str,
+    out: &Out,
+) -> Option<OpenOptions> {
+    let refuse = |what: String| {
+        out.error(&CliError {
+            code: "usage".into(),
+            message: format!("transfer {id} {what}"),
+        });
+        None
+    };
+    let recorded = h.fat_utc_offset_minutes;
+    if let Some(m) = fat_utc_offset_arg() {
+        if m != recorded {
+            return refuse(format!(
+                "was started with --fat-utc-offset {}; it cannot be resumed or verified with {} \
+                 (omit the flag to use the recorded offset)",
+                fmt_offset(recorded),
+                fmt_offset(m)
+            ));
         }
-        _ => Some(OpenOptions {
-            fat_utc_offset_minutes: recorded_minutes,
-        }),
     }
+    let b = btrfs_args();
+    let given: Vec<String> = b.devices.iter().map(|p| p.display().to_string()).collect();
+    if !given.is_empty() && given != h.btrfs_devices {
+        return refuse(format!(
+            "was started with --btrfs-device {:?}; it cannot be resumed or verified with {:?} \
+             (omit the flag to use the recorded devices)",
+            h.btrfs_devices, given
+        ));
+    }
+    if b.subvolume.is_some() && b.subvolume != h.btrfs_subvolume {
+        return refuse(format!(
+            "was started with --btrfs-subvol {:?}; it cannot be resumed or verified with {:?} \
+             (omit the flag to use the recorded subvolume)",
+            h.btrfs_subvolume, b.subvolume
+        ));
+    }
+    Some(OpenOptions {
+        fat_utc_offset_minutes: recorded,
+        btrfs_devices: h.btrfs_devices.iter().map(Into::into).collect(),
+        btrfs_subvolume: h.btrfs_subvolume.clone(),
+    })
 }
 
 pub fn run(cmd: &Cmd, out: &Out) -> R {
@@ -72,6 +119,7 @@ pub fn run(cmd: &Cmd, out: &Out) -> R {
         Cmd::Scan => scan(out),
         Cmd::Probe { device } => probe(device, out),
         Cmd::Info { location } => info(location, out),
+        Cmd::Subvolumes { location } => subvolumes(location, out),
         Cmd::Ls {
             location,
             long,
@@ -231,6 +279,120 @@ fn info(location: &str, out: &Out) -> R {
     out.line(format!("features:    {}", i.features.join(" ")));
     for w in i.warnings {
         out.line(format!("warning:     {w}"));
+    }
+    Ok(exit::OK)
+}
+
+#[derive(Serialize)]
+struct SubvolRow {
+    id: u64,
+    parent_id: Option<u64>,
+    /// Path from the top level (lossy UTF-8; `null` if unreachable).
+    path: Option<String>,
+    generation: u64,
+    read_only: bool,
+    uuid: Option<String>,
+    parent_uuid: Option<String>,
+    default: bool,
+    selected: bool,
+}
+
+#[derive(Serialize)]
+struct DeviceRow {
+    devid: u64,
+    uuid: String,
+    /// Device providing it, `null` if missing.
+    source: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SubvolReport {
+    devices: Vec<DeviceRow>,
+    subvolumes: Vec<SubvolRow>,
+}
+
+fn subvolumes(location: &str, out: &Out) -> R {
+    let (image, partition) = match Location::parse(location)? {
+        Location::Image {
+            image, partition, ..
+        } => (image, partition),
+        Location::Native { path } => {
+            return Err(fsbridge_core::FsError::InvalidPath(format!(
+                "{}: not an image or device",
+                path.display()
+            ))
+            .into())
+        }
+    };
+    let (svs, devs) = fsbridge_engine::btrfs_subvolumes(&image, partition, &cli_open_options())?;
+    let report = SubvolReport {
+        devices: devs
+            .into_iter()
+            .map(|d| DeviceRow {
+                devid: d.devid,
+                uuid: d.uuid,
+                source: d.source,
+            })
+            .collect(),
+        subvolumes: svs
+            .into_iter()
+            .map(|s| SubvolRow {
+                id: s.id,
+                parent_id: s.parent_id,
+                path: s.path.map(|p| String::from_utf8_lossy(&p).into_owned()),
+                generation: s.generation,
+                read_only: s.read_only,
+                uuid: s.uuid,
+                parent_uuid: s.parent_uuid,
+                default: s.is_default,
+                selected: s.is_root,
+            })
+            .collect(),
+    };
+    if out.json {
+        out.emit(&report);
+        return Ok(exit::OK);
+    }
+    for d in &report.devices {
+        out.line(format!(
+            "device devid {:<3} uuid {}  {}",
+            d.devid,
+            d.uuid,
+            d.source.as_deref().unwrap_or("MISSING")
+        ));
+    }
+    out.line(format!(
+        "{:>6} {:>6} {:>8}  {:<16} PATH",
+        "ID", "PARENT", "GEN", "FLAGS"
+    ));
+    for s in &report.subvolumes {
+        let mut flags = Vec::new();
+        if s.read_only {
+            flags.push("ro");
+        }
+        if s.parent_uuid.is_some() {
+            flags.push("snapshot");
+        }
+        if s.default {
+            flags.push("default");
+        }
+        if s.selected {
+            flags.push("selected");
+        }
+        out.line(format!(
+            "{:>6} {:>6} {:>8}  {:<16} {}",
+            s.id,
+            s.parent_id
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "-".into()),
+            s.generation,
+            flags.join(","),
+            match (&s.path, s.id) {
+                (_, 5) => "/ (top level)".to_string(),
+                (Some(p), _) => p.clone(),
+                (None, _) => "(unreachable)".into(),
+            }
+        ));
     }
     Ok(exit::OK)
 }

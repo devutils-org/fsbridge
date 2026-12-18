@@ -330,6 +330,12 @@ pub fn copy(a: &CopyArgs, out: &Out) -> R {
                 .to_rfc3339(),
             fsbridge_version: env!("CARGO_PKG_VERSION").into(),
             fat_utc_offset_minutes: super::cli_open_options().fat_utc_offset_minutes,
+            btrfs_devices: super::cli_open_options()
+                .btrfs_devices
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect(),
+            btrfs_subvolume: super::cli_open_options().btrfs_subvolume,
         })?)
     };
     run_transfer(
@@ -558,7 +564,7 @@ pub fn resume(id: &str, jobs: Option<usize>, out: &Out) -> R {
     // Records are folded as they are read: memory is the resume state only.
     let (journal, state) = Journal::open_state(id)?;
     let h = journal.header.clone();
-    let Some(open_opts) = super::journaled_open_options(h.fat_utc_offset_minutes, id, out) else {
+    let Some(open_opts) = super::journaled_open_options(&h, id, out) else {
         return Ok(exit::USAGE);
     };
     if journal.torn_tail > 0 {
@@ -606,7 +612,7 @@ pub fn resume(id: &str, jobs: Option<usize>, out: &Out) -> R {
 pub fn verify(id: &str, out: &Out) -> R {
     // The journal is streamed by `verify_transfer`: only the header here.
     let (h, _) = Journal::read_header(id)?;
-    let Some(open_opts) = super::journaled_open_options(h.fat_utc_offset_minutes, id, out) else {
+    let Some(open_opts) = super::journaled_open_options(&h, id, out) else {
         return Ok(exit::USAGE);
     };
     let (reader, _, _) = open_location_with(&Location::parse(&h.source)?, &open_opts)?;

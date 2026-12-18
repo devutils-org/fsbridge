@@ -117,11 +117,32 @@ constatée en pratique est un bug.
   Machine) : chaque chemin devient un répertoire distinct (contenu dupliqué à
   la copie) ; xattr ≤ 64 MiB par valeur ; aucune image écrite par macOS au-delà
   de celles de dfvfs.
-- **Btrfs** : un seul périphérique, profils SINGLE/DUP ; RAID0/1/10/5/6,
-  multi-périphériques, extent-tree-v2, zoned, raid-stripe-tree refusés ;
-  journal (tree log) jamais rejoué ; sous-volume par défaut lu (les autres
-  sous-volumes apparaissent comme répertoires) ; secteurs sans somme de
-  contrôle refusés sauf inodes `NODATASUM`. Les images de test
+- **Btrfs** : profils SINGLE, DUP, RAID1/RAID1C3/RAID1C4, RAID0 et RAID10,
+  sur un ou plusieurs périphériques (`--btrfs-device`, membres reconnus par
+  fsid/devid/uuid de périphérique, dans n'importe quel ordre). **RAID5/RAID6
+  refusés** : l'arborescence reste listable si les métadonnées sont en RAID1,
+  mais toute lecture d'un bloc RAID5/6 échoue (`unsupported`) ; aucune
+  reconstruction par parité. Membre absent : accepté (avertissement
+  « degraded ») seulement si chaque chunk garde une copie complète, sinon
+  refus explicite (`not_found`, devid et chunk cités). Un membre de génération
+  plus ancienne (périmé) est écarté, jamais mélangé. Copie défectueuse
+  (somme de contrôle, E/S, périphérique absent) : l'autre copie est lue,
+  secteur par secteur pour les données ; le nombre de replis est signalé dans
+  `info` ; rien n'est réparé (lecture seule, faire un `btrfs scrub`).
+  extent-tree-v2, zoned, raid-stripe-tree refusés ; journal (tree log)
+  jamais rejoué ; sous-volume par défaut lu, un autre sous-volume ou
+  instantané au choix (`--btrfs-subvol` id ou chemin, `fsbridge subvolumes`) ;
+  les sous-volumes imbriqués apparaissent comme répertoires ; dans un
+  instantané, un sous-volume imbriqué de la source apparaît, comme dans le
+  noyau, en répertoire vide (date : celle du répertoire parent, le noyau met
+  l'heure courante) ; secteurs sans somme de contrôle refusés sauf inodes
+  `NODATASUM`. Volumes multi-périphériques validés seulement sur images
+  jetables peuplées par le noyau Linux (pas de disques réels, pas de volume
+  ayant subi `btrfs replace`/`balance` en cours). `--btrfs-device` ne prend
+  que des chemins de fichiers ou de périphériques (pas la syntaxe `img@N`).
+  Les options `--btrfs-*` s'appliquent à toutes les images d'une commande :
+  `compare` de deux images différentes avec `--btrfs-device` échoue (comparer
+  deux sous-volumes d'une même image se fait sans option, par leurs chemins). Les images de test
   `mkfs.btrfs --rootdir` (btrfs-progs 7.3) **tronquent silencieusement
   l'arborescence au-delà de 31 niveaux** : limite de l'outil, confirmée par
   `dump-tree`, pas du lecteur.
@@ -240,7 +261,11 @@ constatée en pratique est un bug.
 
 - Fuzz par mutation et proptest, pas de `cargo-fuzz` (nightly absent).
 - Les tests de laboratoire (FAT/exFAT/NTFS/APFS/HFS+/Btrfs/XFS/ZFS) nécessitent Docker (et un conteneur `--privileged`
-  pour attacher une boucle à l'image exFAT jetable) ; ils sont `#[ignore]`
+  pour attacher une boucle à l'image exFAT jetable) ; le laboratoire Btrfs
+  multi-périphériques exige en plus btrfs **déjà** chargé dans le noyau hôte
+  (sinon *SKIPPED*, échec avec `FSBRIDGE_REQUIRE_FIXTURES=1`) car
+  `mkfs.btrfs --rootdir` ne gère qu'un périphérique : les volumes sont peuplés
+  par le pilote noyau sur des boucles attachées à des images jetables ; ils sont `#[ignore]`
   dans `cargo test` et lancés par `scripts/lab.sh`.
 - Le laboratoire ReFS demande le téléchargement de 2,9 Go d'images
   (`scripts/fetch-refs-fixtures.sh`) : absent de la CI, sauté par

@@ -1,11 +1,31 @@
 # Référence CLI
 
-`fsbridge [--json] [-q] [--log-format text|json] [--fat-utc-offset ±HH:MM] <commande>`
+`fsbridge [--json] [-q] [--log-format text|json] [--fat-utc-offset ±HH:MM]
+[--btrfs-device CHEMIN]... [--btrfs-subvol ID|CHEMIN] <commande>`
 
 `--fat-utc-offset` : fuseau des dates FAT (et exFAT sans décalage enregistré) ;
 formes acceptées `±HH:MM`, `±HHMM`, `±HH`, `0`, `Z`, `UTC`, au plus ±24:00 ;
 valeur invalide → code 64. Il est inscrit dans le journal de transfert :
 `resume` et `verify` le réutilisent et refusent une valeur différente.
+
+`--btrfs-device CHEMIN` (répétable) : autre membre (image ou périphérique,
+ouvert en lecture seule) d'un volume Btrfs multi-périphériques ; l'image de
+l'emplacement est un membre, l'ordre est indifférent (membres reconnus par
+uuid du système de fichiers et devid). Sans tous les membres, la lecture
+continue en mode dégradé si chaque donnée garde une copie (avertissement
+dans `info`), sinon refus (code 10, devid manquant cité).
+`--btrfs-subvol ID|CHEMIN` : sous-volume ou instantané à lire au lieu du
+sous-volume par défaut — un nombre est un id, autre chose un chemin depuis le
+niveau supérieur tel que `fsbridge subvolumes` l'affiche (`/` = niveau
+supérieur, id 5 ; un `/` initial force un chemin : `/256`). Ces deux options
+sont refusées (code 10) pour un volume non Btrfs, et inscrites dans le
+journal de transfert comme `--fat-utc-offset`.
+
+```
+fsbridge subvolumes a.img --btrfs-device b.img
+fsbridge --btrfs-device b.img --btrfs-device c.img --btrfs-device d.img ls -l a.img:/
+fsbridge --btrfs-device b.img --btrfs-subvol snaps/lundi copy a.img:/ ./restaure
+```
 
 ## Emplacements
 
@@ -30,6 +50,7 @@ symboliques sont résolus dans le volume (borne de 40 liens, `..` borné à la r
 | `scan` | liste les disques de l'hôte (Linux, via `/sys/block`, n'ouvre rien) | ✅ Linux ; macOS/Windows : non implémenté (erreur explicite, `probe <chemin>` reste utilisable) |
 | `probe <img|dev>` | table de partitions + signatures de FS ; pour ZFS et ReFS, champ JSON `details` (étiquettes et uberblock ZFS ; en-tête, superbloc et point de contrôle ReFS) | ✅ |
 | `info <loc>` | informations du volume, avertissements (journal non rejoué…) | ✅ |
+| `subvolumes <img>` | Btrfs : membres (présents / manquants), sous-volumes et instantanés (id, parent, génération, ro, instantané, défaut, sélectionné, chemin) | ✅ |
 | `ls [-l] [-R] <loc>` | liste | ✅ |
 | `stat [--follow] <loc>` | métadonnées complètes (xattrs, plages allouées) | ✅ |
 | `cat <loc>` | contenu sur stdout | ✅ |
