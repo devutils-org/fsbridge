@@ -3,22 +3,22 @@
 Priorités proposées, de la plus utile à la plus lointaine.
 
 ## Court terme
-1. **APFS en lecture** : intégrer la crate `apfs` derrière `FilesystemReader`
-   ; laboratoire macOS (`hdiutil`, `ditto`) produisant images + manifestes ;
-   protocole d'oracle identique à NTFS. Gérer d'abord les volumes non chiffrés,
-   puis decmpfs (compression), puis les instantanés.
-2. **NTFS** : remonter les plages allouées (copie creuse), décompression
-   LZNT1, table up-case pour la recherche insensible à la casse ; signaler en
-   amont les paniques et `initialized_size` de la crate `ntfs`.
-3. **Tests natifs macOS/Windows** : exécuter la CI (`test-other-os`) ;
+1. **Laboratoire macOS** (`hdiutil create -fs APFS`, `ditto`) : images APFS
+   et HFS+ peuplées écrites par macOS (arbres multi-niveaux, liens physiques,
+   creux, compression) pour remplacer les images synthétiques ; puis decmpfs
+   (zlib/lzvn/lzfse) et instantanés APFS.
+2. **NTFS** : signaler en amont les paniques et `initialized_size` de la
+   crate `ntfs` (avec l'accord du propriétaire du projet).
+3. **Tests natifs** : la CI exécute les tests sur macOS et Windows ;
    implémenter `scan` (IOKit / SetupAPI) ; valider `platform.rs` Windows
-   (horodatages, attributs, ADS) sur un vrai Windows.
+   (horodatages, attributs, ADS) sur une vraie machine.
 4. **Plan en flux** pour les très grands arbres (aujourd'hui ≈ 3 KiB par
    entrée en mémoire).
 
 ## Moyen terme
-5. HFS+ (lecture), exFAT up-case, FAT : fuseau horaire configurable.
-6. Btrfs et XFS en lecture (P2), avec oracles `btrfs-progs` / `xfsprogs`.
+5. exFAT up-case, FAT : fuseau horaire configurable.
+6. Btrfs multi-périphériques (RAID1/10), XFS temps réel ; lecture des
+   instantanés/sous-volumes Btrfs au choix de l'utilisateur.
 7. Montage macOS (macFUSE/FSKit) testé ; Windows (WinFsp) en lecture seule.
 8. Destinations hôte→hôte : `copy_file_range`/reflink optionnels quand la
    vérification n'est pas demandée.

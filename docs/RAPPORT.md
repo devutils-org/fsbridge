@@ -9,12 +9,13 @@ Ce rapport distingue toujours **testé** (exécuté ici, résultat observé),
 
 ## 1. Résumé
 
-FSBridge est un espace de travail Rust de 15 crates (≈ 16 000 lignes) qui :
+FSBridge est un espace de travail Rust de 19 crates (≈ 25 000 lignes de code, ≈ 34 000 avec les tests) qui :
 
-- lit **ext2/3/4, FAT12/16/32, exFAT et NTFS** depuis des images ou
-  périphériques, sans montage, en lecture seule stricte ;
-- détecte en plus APFS, HFS+, Btrfs, XFS, ZFS, ReFS, LUKS, BitLocker, LVM2,
-  squashfs, ISO9660, swap (sans les lire) ;
+- lit **ext2/3/4, FAT12/16/32, exFAT, NTFS, APFS, HFS+/HFSX, Btrfs et
+  XFS** depuis des images ou périphériques, sans montage, en lecture seule
+  stricte (APFS et HFS+ : partiellement, voir §3) ;
+- détecte en plus ZFS, ReFS, LUKS, BitLocker, LVM2, squashfs, ISO9660, swap
+  (sans les lire) ;
 - découvre les tables MBR (avec EBR) et GPT ;
 - copie vers le système de fichiers de l'hôte avec : concurrence bornée en
   mémoire, BLAKE3/SHA-256, trois niveaux de vérification, journal et reprise
@@ -27,7 +28,8 @@ FSBridge est un espace de travail Rust de 15 crates (≈ 16 000 lignes) qui :
   structurés, complétions) ;
 - est accompagné d'un laboratoire reproductible fondé sur des **oracles
   indépendants**, d'un fuzzing par mutation, de mesures de performance avec
-  résultats bruts, de `cargo deny`, d'un fichier de CI et de 9 ADR.
+  résultats bruts, de `cargo deny`, d'une CI GitHub (Linux, macOS, Windows
+  natifs) au vert et de 10 ADR.
 
 ## 2. Ce qui fonctionne réellement (testé)
 
@@ -38,15 +40,21 @@ FSBridge est un espace de travail Rust de 15 crates (≈ 16 000 lignes) qui :
 | FAT12/16/32 | images mtools | **0 écart** (seule différence : mtools tronque les emoji hors BMP à l'écriture, limite de l'outil) |
 | exFAT | images écrites par le pilote noyau Linux | 179 entrées, **0 écart** à 10 ms ; copie exFAT → hôte identique |
 | NTFS | images ntfs-3g ; manifeste de référence produit **par ntfs-3g** | 194 entrées, **0 écart** : liens Interix, FIFO, liens physiques, ADS ↔ xattrs `user.*`, creux, noms hostiles, dates à 100 ns |
+| NTFS (LZNT1, creux, casse) | images ntfs-3g avec répertoire compressé ; `ntfsinfo` ; lowntfs-3g | contenu = vue disque de ntfs-3g (45/45 fichiers), plages = `ntfsinfo`, 232 recherches insensibles à la casse identiques |
+| APFS | image **écrite par macOS** (dfvfs, sha256 épinglé) et images synthétiques ; oracle libfsapfs | 10 entrées / 123 champs, **0 écart** ; synthétiques 2 × 20 entrées / 253 champs, 0 écart ; volume chiffré refusé |
+| HFS+/HFSX | hybride xorriso, mkfs.hfsplus, images dfvfs (dont APM) ; hfsfuse et Sleuth Kit | 6 303 entrées, **0 écart** |
+| Btrfs | 11 variantes `mkfs.btrfs --rootdir` (xxhash/sha256/blake2, nœuds 4k/64k, zlib/lzo/zstd, DUP, mixte, sous-volumes) ; `btrfs restore` | 194 entrées × 11, **0 écart** ; `btrfs check` propre |
+| XFS | 8 variantes `mkfs.xfs -p` (v4/v5, blocs 512 o–64 KiB) ; `xfs_db rdump`, `getfattr` | 3 566 entrées × 8, **0 écart** ; 309 xattrs |
 | NTFS sécurité | `initialized_size` abaissé dans une copie d'image | zéros au-delà (et le test échoue bien si la protection est retirée) |
 | Transfert | 8 scénarios (`tests/transfer.rs`) | copie complète conforme ; dry-run sans écriture ; collisions jamais écrasées ; `strict` refuse ; noms Windows + sidecar + restauration ; reprise après annulation au bon octet ; secteurs défectueux → un seul fichier en échec ; déconnexion → Partial/Cancelled ; corruption silencieuse détectée (BLAKE3 et SHA-256) |
 | CLI | `tests/cli.rs` | probe, ls, cat, hash (= `sha256sum`), copy → verify (0), altération → verify (3), refus (2), usage (64), introuvable (10), traversée de chemin refusée |
 | Montage FUSE | `tests/mount.rs` + essais manuels | `ro,nosuid,nodev,noexec` vérifiés ; arborescence montée = lecture directe (395 et 243 entrées, 0 écart) ; écriture → EROFS ; exécution refusée |
-| Fuzz | proptest + mutation dirigée | plus de 50 000 images mutées (ext4, FAT12, exFAT, NTFS) : **0 panique échappée** après correctifs |
+| Fuzz | proptest + mutation dirigée | plus de 50 000 images mutées (ext4, FAT12, exFAT, NTFS) puis 100 000 (APFS) et des milliers par lecteur (HFS+, Btrfs, XFS, NTFS LZNT1) : **0 panique échappée** après correctifs |
+| CI GitHub | `.github/workflows/ci.yml` sur `devutils-org/fsbridge` | lint, deny, tests Linux, **tests natifs macOS et Windows**, labo étranger, compilation croisée : tout au vert |
 | Qualité | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo deny check` | propres |
 
-Total `cargo test --workspace` : 40 tests réussis, 0 échec (+ 1 test de
-laboratoire Docker lancé séparément : réussi). Les « tests » proptest
+Total `cargo test --workspace` : 146 tests réussis, 0 échec, 12 ignorés
+(laboratoires Docker lancés séparément : tous réussis). Les « tests » proptest
 représentent chacun des centaines de cas.
 
 ### Émulé / compilé seulement
@@ -54,25 +62,31 @@ représentent chacun des centaines de cas.
 | Cible | État |
 |---|---|
 | Linux aarch64 (musl) | **émulé** sous qemu-user : copie ext4 (395/395) et NTFS (243/243), `verify` 318/318 |
-| Windows x86_64 (gnu) | construit ; **émulé** sous Wine 11.21 : destination vue comme NTFS, noms réservés traduits, collision refusée puis renommée, sidecar, `verify` 318/318. Wine n'est pas Windows. |
-| macOS x86_64 / aarch64 | tout le code Rust **compile** ; l'édition de liens échoue faute de SDK Apple (`libobjc`, `Foundation`) ; **rien n'a été exécuté** |
+| Windows x86_64 | **testé en natif** par la CI (`windows-latest`) : suite complète au vert ; aussi émulé sous Wine 11.21 (destination vue comme NTFS, noms réservés traduits, `verify` 318/318) |
+| macOS | **testé en natif** par la CI (`macos-latest`) : suite complète au vert ; montage macFUSE non testé |
 | Linux aarch64 (gnu), x86_64 (musl) | construits, non exécutés (sauf musl x86_64 dans les conteneurs du labo) |
 
 ## 3. Ce qui ne fonctionne pas ou partiellement
 
-- **APFS** (P1) : détection seule. Blocage : impossible ici de produire des
-  images APFS peuplées sans macOS ni module noyau tiers ; je n'ai pas voulu
-  exposer un lecteur non validé (ADR 0005).
-- **HFS+, Btrfs, XFS (P2), ZFS, ReFS (P3)** : détection seule.
+- **APFS** (P1) : lecture des volumes non chiffrés ; decmpfs, chiffrement,
+  volumes scellés et instantanés refusés ou ignorés. **Le seul oracle écrit
+  par macOS est petit (10 entrées)** : arbres multi-niveaux, liens physiques,
+  creux ne sont validés que sur des images synthétiques contrôlées par
+  libfsapfs. Une image plus riche (module `linux-apfs-rw` dans une VM
+  jetable) a été écartée : elle demande ton accord ; un Mac suffit sinon.
+- **HFS+** : decmpfs refusé ; liens physiques de répertoires (Time Machine)
+  dupliqués à la copie ; pas d'image macOS au-delà de dfvfs.
+- **Btrfs** : un seul périphérique (SINGLE/DUP) ; RAID et multi-périphériques
+  refusés.
+- **XFS** : périphérique temps réel refusé ; journal jamais rejoué.
+- **ZFS, ReFS (P3)** : détection seule.
 - **Écriture vers un FS étranger** : non implémentée, par conception (ADR 0001).
-- **NTFS** : pas de LZNT1, d'EFS, de reparse dedup/cloud (refus explicites) ;
-  ACL Windows non traduites ; creux copiés denses ; recherche sensible à la casse.
+- **NTFS** : EFS, WOF/CompactOS, reparse dedup/cloud refusés ; ACL Windows
+  non traduites.
 - **ext4** : contenu fscrypt refusé ; casefold en recherche exacte.
 - **FAT** : heure locale lue comme UTC.
 - **Montage** : macOS non testé, Windows (WinFsp/Dokan) non implémenté.
 - **`scan`** : Linux seulement.
-- **CI** : fichier écrit et validé syntaxiquement, **jamais exécuté** sur GitHub
-  (pas de push autorisé).
 - **cargo-fuzz** : non utilisé (chaîne nightly absente) ; remplacé par un
   fuzz par mutation sans dépendance.
 
@@ -114,19 +128,26 @@ Interprétation (détails dans `benchmarks/README.md`) :
 | FAT : noms 8.3 OEM décodés en Latin-1 | oracle mtools | page de code 437 |
 | NTFS : liens/FIFO Interix (ntfs-3g) vus comme fichiers | oracle ntfs-3g | prise en charge Interix |
 | compilation Windows des tests / du testkit | compilation croisée | portage et `cfg(unix)` |
+| un fichier de l'hôte sans `:` (`fsbridge stat notes.txt`) était pris pour une image disque | enquête sur la CI | image seulement si table de partitions ou signature |
+| `restore-metadata` : xattrs ignorés sans erreur quand la destination ne les gère pas | enquête sur la CI | comptés comme échecs |
+| test d'horodatage supposant 1 ns (Windows : 100 ns) ; aide de test réservée à Linux | CI native Windows / macOS | corrigés |
+| image `macos-14` retirée par GitHub ; miroirs Zig en échec | CI | `macos-latest` ; Zig depuis PyPI |
+| `ruzstd` 0.8 (zstd Btrfs) : bombe de décompression, RUSTSEC-2026-0344 ; l'agent avait aussi déclaré à tort « aucune nouvelle dépendance » | `cargo deny` à l'intégration | `ruzstd` 0.9.1 ; labo zstd revérifié (0 écart) |
+| 10 défauts majeurs dans les 4 nouveaux lecteurs et NTFS (débordements, boucles, données périmées, contrôles manquants) | revue adversariale par agent | corrigés avec un test qui échouait avant |
 
 ## 6. Décisions principales
 
 ADR complètes dans `docs/adr/` :
 0001 lecture seule des FS étrangers · 0002 API synchrone + threads bornés ·
 0003 lecteur ext4 maison · 0004 NTFS via `ntfs` + correctifs + confinement ·
-0005 APFS en détection seule faute d'oracle · 0006 journal JSONL et reprise
+0005 APFS en détection seule faute d'oracle (remplacée en partie par 0010) · 0006 journal JSONL et reprise
 vérifiée · 0007 politiques de métadonnées et sidecar · 0008 montage FUSE
-optionnel ro/nosuid/nodev · 0009 validation par oracles indépendants.
+optionnel ro/nosuid/nodev · 0009 validation par oracles indépendants ·
+0010 lecteurs APFS/HFS+/Btrfs/XFS écrits dans le projet.
 
-Décisions laissées au propriétaire : la licence (`MIT OR Apache-2.0` déclarée,
-fichiers non ajoutés) ; le signalement en amont des défauts de la crate `ntfs`
-(publication externe non autorisée sans accord).
+Décisions du propriétaire : projet open source sous `MIT OR Apache-2.0`
+(fichiers ajoutés) ; dépôt public `devutils-org/fsbridge`. Reste à décider :
+le signalement en amont des défauts de la crate `ntfs` (publication externe).
 
 ## 7. Respect des contraintes
 
@@ -136,7 +157,7 @@ fichiers non ajoutés) ; le signalement en amont des défauts de la crate `ntfs`
 | Pas de montage en écriture d'une partition réelle | aucun montage de partition réelle ; montages FUSE uniquement d'images de test, toujours `ro` |
 | Opérations destructives sur images jetables uniquement | oui ; l'image exFAT est peuplée par le pilote noyau **dans un conteneur Docker `--privileged`** (nécessaire pour attacher une boucle à ce fichier image) — c'est le seul usage de privilèges élevés, documenté dans le script |
 | Pas de modification du chargeur d'amorçage ni de la sécurité de l'OS | aucune ; `sudo` n'a jamais été utilisé ; pas de module noyau chargé, pas de binfmt enregistré (émulateurs lancés comme programmes dans des conteneurs) |
-| Pas de publication distante | aucun push ; `publish = false` sur toutes les crates ; commits locaux seulement |
+| Pas de publication distante sans autorisation | push seulement après ton accord (dépôt transféré à `devutils-org` et rendu public à ta demande) ; aucune release ; `publish = false` sur toutes les crates |
 | Ne pas masquer erreurs/limites/résultats négatifs | `docs/limitations.md`, capacités `partial` avec raison, résultats bruts des benchmarks (y compris l'anomalie `--no-journal` non expliquée et le coût CPU) |
 | Ne pas contourner les restrictions | aucune |
 | Pas d'écriture expérimentale sur disque physique par défaut | il n'existe aucune écriture vers un FS étranger |
@@ -146,26 +167,28 @@ fichiers non ajoutés) ; le signalement en amont des défauts de la crate `ntfs`
 Modifications de l'environnement de l'utilisateur, pour transparence :
 ajout de la cible Rust `x86_64-pc-windows-gnu` (dans `~/.rustup`),
 téléchargement de crates dans `~/.cargo`, paquets Alpine installés dans des
-conteneurs éphémères, fichiers sous `benchmarks/work/` (ignorés par git,
-≈ 13 GiB, supprimables).
+conteneurs éphémères ; `benchmarks/work/` supprimé après les mesures ;
+images de test APFS téléchargées dans `fixtures/generated/` (ignoré par git).
 
 ## 8. Travail restant (par priorité)
 
-1. APFS en lecture avec un laboratoire macOS (images + manifestes de référence).
-2. Exécuter la CI sur GitHub (Linux, macOS, Windows natifs) une fois le dépôt
-   publié avec autorisation ; valider `platform.rs` Windows sur un vrai Windows.
-3. NTFS : copie creuse, LZNT1, up-case ; signaler les défauts de `ntfs` en amont.
-4. Plan de transfert en flux pour les arbres de plusieurs millions d'entrées.
-5. HFS+, puis Btrfs/XFS (P2) avec leurs outils comme oracles.
-6. Montage macOS/Windows ; `scan` macOS/Windows.
+1. Laboratoire macOS : images APFS/HFS+ peuplées écrites par macOS
+   (multi-niveaux, liens physiques, creux, compression), puis decmpfs.
+2. Essais manuels sur un vrai Windows et un vrai Mac (copie depuis de vraies
+   clés/disques en lecture seule) ; `scan` macOS/Windows.
+3. Plan de transfert en flux pour les arbres de plusieurs millions d'entrées.
+4. Btrfs multi-périphériques, XFS temps réel, choix du sous-volume Btrfs.
+5. Signaler les défauts de `ntfs` en amont (avec ton accord).
+6. Montage macOS/Windows.
 7. Écriture FAT/exFAT vers images jetables, validée par `fsck`, jamais par
    défaut sur un disque physique.
 
 ## 9. Reproduire
 
 ```console
-$ cargo test --workspace                       # 40 tests (e2fsprogs, sfdisk, FUSE)
-$ scripts/lab.sh                               # + FAT/exFAT/NTFS (Docker) + fuzz court
+$ cargo test --workspace                       # 146 tests (e2fsprogs, sfdisk, FUSE)
+$ scripts/fetch-apfs-fixtures.sh --oracle      # images APFS dfvfs (sha256 épinglés)
+$ scripts/lab.sh                               # + tous les laboratoires Docker + fuzz court
 $ scripts/cross.sh <image-ext4>                # matrice de compilation + émulation
 $ benchmarks/run.sh 3 4 1024 20000             # ≈ 10 min, ≈ 13 GiB d'espace temporaire
 ```

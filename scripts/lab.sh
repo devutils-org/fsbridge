@@ -2,7 +2,7 @@
 # Full validation lab. Everything happens on generated data and disposable
 # image files under a temporary directory: no host disk is touched.
 #
-#   scripts/lab.sh            unit + property + ext4 + mount + foreign (Docker) + short fuzz
+#   scripts/lab.sh            unit + property + ext4 + mount + all Docker oracle labs + short fuzz
 #   scripts/lab.sh --quick    skip Docker and fuzz
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,6 +21,15 @@ if [ $QUICK = 0 ]; then
   if docker info >/dev/null 2>&1; then
     step "FAT / exFAT / NTFS against mtools, Linux exfat, ntfs-3g (Docker)"
     cargo test -q -p fsbridge-cli --test lab_foreign -- --ignored
+    step "NTFS LZNT1 / sparse / case-insensitive lookup against ntfs-3g (Docker)"
+    cargo test -q --release -p fsbridge-ntfs --test ntfs_features -- --ignored
+    step "Btrfs, XFS, HFS+ against btrfs restore, xfs_db, hfsfuse/TSK (Docker)"
+    cargo test -q --release -p fsbridge-btrfs --test lab_btrfs -- --ignored
+    cargo test -q --release -p fsbridge-xfs --test lab_xfs -- --ignored
+    cargo test -q --release -p fsbridge-hfsplus --test lab_docker -- --ignored
+    step "APFS against libfsapfs (macOS-written dfvfs image, Docker + network)"
+    scripts/fetch-apfs-fixtures.sh --oracle >/dev/null
+    FSBRIDGE_REQUIRE_FIXTURES=1 cargo test -q --release -p fsbridge-apfs -- --include-ignored
     step "mutation fuzzing (short)"
     T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
     cargo run -q --release -p fsbridge-testkit -- gen "$T/src" --many 50 --big-mib 2 >/dev/null

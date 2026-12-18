@@ -1,6 +1,6 @@
 # 0005 — APFS (et P2/P3) en détection seule tant qu'aucun jeu de test n'est disponible
 
-**Statut** : Acceptée
+**Statut** : Remplacée en partie par [0010](0010-backends-apfs-hfsplus-btrfs-xfs.md) (ZFS et ReFS restent en détection seule)
 
 ## Contexte
 APFS est P1. Deux crates Rust pures existent (`apfs` 0.5.0 MIT, sans

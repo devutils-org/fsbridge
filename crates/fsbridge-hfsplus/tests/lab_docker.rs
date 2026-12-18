@@ -177,7 +177,12 @@ fn hfsplus_matches_independent_oracles() {
 #[test]
 #[ignore = "needs HFSPLUS_LAB_DIR / HFSPLUS_LAB_SRC"]
 fn existing_lab_dir() {
-    let out = std::env::var("HFSPLUS_LAB_DIR").unwrap();
-    let src = std::env::var("HFSPLUS_LAB_SRC").unwrap();
+    let (Ok(out), Ok(src)) = (
+        std::env::var("HFSPLUS_LAB_DIR"),
+        std::env::var("HFSPLUS_LAB_SRC"),
+    ) else {
+        eprintln!("SKIPPED existing_lab_dir: set HFSPLUS_LAB_DIR and HFSPLUS_LAB_SRC");
+        return;
+    };
     check_lab(Path::new(&out), Path::new(&src));
 }

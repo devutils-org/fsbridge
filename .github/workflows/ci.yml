@@ -47,6 +47,30 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y e2fsprogs musl-tools
       - run: cargo test -p fsbridge-cli --test lab_foreign -- --ignored
 
+  lab-backends:
+    # NTFS features, Btrfs, XFS, HFS+, APFS against independent oracles
+    # (ntfs-3g/ntfsinfo, btrfs restore, xfs_db/getfattr, hfsfuse/TSK,
+    # libfsapfs) in throw-away Alpine containers.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        lab:
+          - "-p fsbridge-ntfs --test ntfs_features -- --ignored"
+          - "-p fsbridge-btrfs --test lab_btrfs -- --ignored"
+          - "-p fsbridge-xfs --test lab_xfs -- --ignored"
+          - "-p fsbridge-hfsplus --test lab_docker -- --ignored"
+          - "-p fsbridge-apfs -- --include-ignored"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: x86_64-unknown-linux-musl }
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - if: contains(matrix.lab, 'fsbridge-apfs')
+        run: scripts/fetch-apfs-fixtures.sh --oracle
+      - run: cargo test --release ${{ matrix.lab }}
+        env: { FSBRIDGE_REQUIRE_FIXTURES: "1" }
+
   test-other-os:
     strategy:
       fail-fast: false

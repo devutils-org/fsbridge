@@ -24,8 +24,12 @@ $ fsbridge mount disque.img@2:/ /mnt/x                       # FUSE, ro,nosuid,n
 | ext2 / ext3 / ext4 | ✅ complète (sauf fscrypt, compression) | `mke2fs`, `e2fsck`, 11 variantes |
 | FAT12 / FAT16 / FAT32 | ✅ | `mkfs.vfat` + mtools |
 | exFAT | ✅ | pilote exFAT du noyau Linux |
-| NTFS | ⚠️ partielle : pas de LZNT1/EFS, ACL non traduites, creux copiés denses | ntfs-3g (oracle indépendant) |
-| APFS, HFS+, Btrfs, XFS, ZFS, ReFS | ❌ détection seule | — |
+| NTFS | ✅ dont LZNT1, creux, recherche insensible à la casse ; ⚠️ EFS refusé, ACL non traduites | ntfs-3g, ntfsinfo |
+| APFS | ⚠️ partielle : volumes non chiffrés, decmpfs refusé | images macOS (dfvfs) + libfsapfs ; oracle macOS petit |
+| HFS+ / HFSX | ⚠️ partielle : decmpfs refusé | xorriso, mkfs.hfsplus, dfvfs ; hfsfuse + Sleuth Kit |
+| Btrfs | ✅ un périphérique (SINGLE/DUP), zlib/lzo/zstd, sous-volumes | `btrfs restore`, `btrfs check` |
+| XFS | ✅ v4/v5, tous formats de répertoires et d'attributs ; ⚠️ temps réel refusé | `xfs_db rdump`, `xfs_repair -n`, `getfattr` |
+| ZFS, ReFS | ❌ détection seule | — |
 | Hôte (Linux) | lecture + écriture | tests de transfert |
 
 L'écriture **vers** un système de fichiers étranger n'est pas implémentée
@@ -36,8 +40,8 @@ capabilities` et [`docs/capabilities.md`](docs/capabilities.md).
 |---|---|
 | Linux x86_64 | construit et testé |
 | Linux aarch64 | construit ; test de fumée sous qemu-user |
-| Windows x86_64 | construit ; test de fumée sous Wine (pas sous Windows) |
-| macOS | code compilé, édition de liens impossible ici (SDK Apple absent) ; non testé |
+| Windows x86_64 | tests unitaires et d'intégration natifs en CI (`windows-latest`) |
+| macOS | tests unitaires et d'intégration natifs en CI (`macos-latest`) |
 
 ## Principes
 

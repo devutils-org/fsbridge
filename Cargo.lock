@@ -535,14 +535,18 @@ dependencies = [
 name = "fsbridge-engine"
 version = "0.1.0"
 dependencies = [
+ "fsbridge-apfs",
  "fsbridge-block",
+ "fsbridge-btrfs",
  "fsbridge-core",
  "fsbridge-ext4",
  "fsbridge-fat",
+ "fsbridge-hfsplus",
  "fsbridge-native",
  "fsbridge-ntfs",
  "fsbridge-partition",
  "fsbridge-probe",
+ "fsbridge-xfs",
  "serde",
  "tempfile",
 ]
@@ -1133,9 +1137,9 @@ dependencies = [
 
 [[package]]
 name = "ruzstd"
-version = "0.8.3"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 dependencies = [
  "twox-hash",
 ]

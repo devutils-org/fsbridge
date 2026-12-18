@@ -123,7 +123,7 @@ fn has_volume_signature(p: &Path) -> bool {
     };
     match discover(dev.as_ref()) {
         Ok(t) if t.kind != TableKind::None => true,
-        _ => !probe_all(dev.as_ref()).is_empty(),
+        _ => !probe_all(dev.as_ref()).is_empty() || fsbridge_hfsplus::probe(dev.as_ref()),
     }
 }
 
@@ -229,6 +229,10 @@ pub fn backend_for(kind: FsKind) -> Option<OpenFn> {
         }
         FsKind::Exfat => Some(|d| Ok(Arc::new(fsbridge_fat::ExfatFs::open(d)?))),
         FsKind::Ntfs => Some(|d| Ok(Arc::new(fsbridge_ntfs::NtfsFs::open(d)?))),
+        FsKind::Apfs => Some(|d| Ok(Arc::new(fsbridge_apfs::ApfsFs::open(d)?))),
+        FsKind::Hfsplus => Some(|d| Ok(Arc::new(fsbridge_hfsplus::HfsPlusFs::open(d)?))),
+        FsKind::Btrfs => Some(|d| Ok(Arc::new(fsbridge_btrfs::BtrfsFs::open(d)?))),
+        FsKind::Xfs => Some(|d| Ok(Arc::new(fsbridge_xfs::XfsFs::open(d)?))),
         _ => None,
     }
 }
@@ -283,7 +287,21 @@ pub fn open_volume(image: &Path, partition: Option<u32>) -> Result<Volume> {
             }
         }
     };
-    let pr = fsbridge_probe::probe(vol_dev.as_ref()).ok_or_else(|| {
+    let mut pr = fsbridge_probe::probe(vol_dev.as_ref());
+    // HFS+ inside an Apple Partition Map or an ISO9660/HFS+ hybrid: the
+    // generic probe sees nothing (or only ISO9660); the HFS+ backend locates
+    // the volume header itself.
+    if pr.as_ref().is_none_or(|p| backend_for(p.kind).is_none())
+        && fsbridge_hfsplus::probe(vol_dev.as_ref())
+    {
+        pr = Some(fsbridge_probe::ProbeResult {
+            kind: FsKind::Hfsplus,
+            uuid: None,
+            label: None,
+            notes: vec!["HFS+ volume located inside an APM / hybrid image".into()],
+        });
+    }
+    let pr = pr.ok_or_else(|| {
         FsError::Unsupported(format!(
             "{}: no known filesystem signature",
             vol_dev.describe()
@@ -354,18 +372,12 @@ pub fn all_capabilities() -> Vec<Capabilities> {
         fsbridge_fat::fat::fat_capabilities(),
         fsbridge_fat::exfat::exfat_capabilities(),
         fsbridge_ntfs::ntfs_capabilities(),
+        fsbridge_apfs::apfs_capabilities(),
+        fsbridge_hfsplus::hfsplus_capabilities(),
+        fsbridge_btrfs::btrfs_capabilities(),
+        fsbridge_xfs::xfs_capabilities(),
     ];
-    for (fs, note) in [
-        (
-            "apfs",
-            "detection only (container); read backend planned (P1)",
-        ),
-        ("hfsplus", "detection only"),
-        ("btrfs", "detection only"),
-        ("xfs", "detection only"),
-        ("zfs", "detection only"),
-        ("refs", "detection only"),
-    ] {
+    for (fs, note) in [("zfs", "detection only"), ("refs", "detection only")] {
         v.push(detection_only(fs, note));
     }
     v

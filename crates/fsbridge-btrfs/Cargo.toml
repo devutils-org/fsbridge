@@ -13,7 +13,7 @@ sha2.workspace = true
 # zlib (raw deflate) decompression of compressed extents.
 miniz_oxide = "0.8"
 # zstd decompression of compressed extents.
-ruzstd = "0.8"
+ruzstd = "0.9.1"
 # xxhash64 metadata/data checksums (already a dependency of ruzstd).
 twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
 
