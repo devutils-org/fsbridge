@@ -66,6 +66,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: "aarch64-unknown-linux-gnu,aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu" }
       - uses: mlugg/setup-zig@v1
+        with: { version: 0.17.1 } # pinned: unpinned default fetched a removed dev build (404)
       - run: cargo install cargo-zigbuild --locked
       - run: |
           for t in aarch64-unknown-linux-gnu aarch64-unknown-linux-musl x86_64-unknown-linux-musl x86_64-pc-windows-gnu; do
