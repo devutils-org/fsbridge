@@ -17,6 +17,7 @@ fsbridge-probe = { path = "crates/fsbridge-probe" }
 fsbridge-ext4 = { path = "crates/fsbridge-ext4" }
 fsbridge-fat = { path = "crates/fsbridge-fat" }
 fsbridge-ntfs = { path = "crates/fsbridge-ntfs" }
+fsbridge-xfs = { path = "crates/fsbridge-xfs" }
 fsbridge-mount = { path = "crates/fsbridge-mount" }
 fsbridge-native = { path = "crates/fsbridge-native" }
 fsbridge-metadata = { path = "crates/fsbridge-metadata" }
