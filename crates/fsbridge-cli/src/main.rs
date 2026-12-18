@@ -111,6 +111,24 @@ pub enum Cmd {
     },
     /// Re-apply metadata recorded by `--metadata preserve` (sidecar manifest).
     RestoreMetadata(commands::restore::RestoreArgs),
+    /// Mount an image (or a directory inside it) read-only through FUSE.
+    ///
+    /// Always ro,nosuid,nodev; noexec unless --allow-exec. Runs in the
+    /// foreground until unmounted (Ctrl-C or `fsbridge unmount`).
+    Mount {
+        location: String,
+        mountpoint: std::path::PathBuf,
+        /// Allow executing programs from the mount.
+        #[arg(long)]
+        allow_exec: bool,
+    },
+    /// Unmount a mount made by `fsbridge mount`.
+    Unmount {
+        mountpoint: std::path::PathBuf,
+        /// Lazy unmount (detach now, finish when no longer busy).
+        #[arg(long)]
+        lazy: bool,
+    },
     /// Check the environment (privileges, FUSE, state directory, tools).
     Doctor,
     /// Print shell completions.

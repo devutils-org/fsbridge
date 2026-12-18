@@ -35,6 +35,12 @@ pub fn run(cmd: &Cmd, out: &Out) -> R {
             mtime_granularity,
         } => compare(a, b, !*no_mode, *mtime_granularity, out),
         Cmd::RestoreMetadata(a) => restore::restore(a, out),
+        Cmd::Mount {
+            location,
+            mountpoint,
+            allow_exec,
+        } => mount(location, mountpoint, *allow_exec, out),
+        Cmd::Unmount { mountpoint, lazy } => unmount(mountpoint, *lazy, out),
         Cmd::Doctor => doctor(out),
         Cmd::Completions { shell } => {
             use clap::CommandFactory;
@@ -375,6 +381,72 @@ fn stat(location: &str, follow: bool, out: &Out) -> R {
     Ok(exit::OK)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn mount(location: &str, mountpoint: &std::path::Path, allow_exec: bool, out: &Out) -> R {
+    if !Location::parse(location)?.is_image() {
+        return Err(CliError {
+            code: "unsupported".into(),
+            message: "mount exposes images and devices; a host path is already mounted".into(),
+        });
+    }
+    if !mountpoint.is_dir() {
+        return Err(format!(
+            "{}: mountpoint must be an existing directory",
+            mountpoint.display()
+        )
+        .into());
+    }
+    let (r, p, _) = open(location)?;
+    let root = r.resolve(&p, true)?;
+    if !r.metadata(root)?.is_dir() {
+        return Err(format!("{p}: not a directory").into());
+    }
+    let mp = mountpoint.to_path_buf();
+    let mp2 = mp.clone();
+    let _ = ctrlc::set_handler(move || {
+        let _ = fsbridge_mount::unmount(&mp2, true);
+    });
+    out.log("info", format!(
+        "mounting {location} read-only (nosuid,nodev{}) at {}; Ctrl-C or `fsbridge unmount {}` to stop",
+        if allow_exec { "" } else { ",noexec" },
+        mp.display(),
+        mp.display()
+    ));
+    let o = fsbridge_mount::MountOptions {
+        allow_exec,
+        fs_name: location.to_string(),
+    };
+    fsbridge_mount::mount_blocking(r, root, &mp, &o)
+        .map_err(|e| CliError::from(format!("mount failed: {e}")))?;
+    out.log("info", "unmounted");
+    Ok(exit::OK)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn mount(_: &str, _: &std::path::Path, _: bool, _: &Out) -> R {
+    Err(CliError {
+        code: "unsupported".into(),
+        message:
+            "mount is not implemented on this platform (WinFsp/Dokan integration is future work)"
+                .into(),
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unmount(mountpoint: &std::path::Path, lazy: bool, out: &Out) -> R {
+    fsbridge_mount::unmount(mountpoint, lazy).map_err(|e| CliError::from(e.to_string()))?;
+    out.log("info", format!("unmounted {}", mountpoint.display()));
+    Ok(exit::OK)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn unmount(_: &std::path::Path, _: bool, _: &Out) -> R {
+    Err(CliError {
+        code: "unsupported".into(),
+        message: "mount is not implemented on this platform".into(),
+    })
+}
+
 fn cat(location: &str) -> R {
     let (r, p, _) = open(location)?;
     let node = r.resolve(&p, true)?;
@@ -627,7 +699,7 @@ fn doctor(out: &Out) -> R {
         "fuse",
         fuse,
         if fuse {
-            "/dev/fuse present (mount integration not yet implemented)".into()
+            "/dev/fuse present: `fsbridge mount` available (read-only)".into()
         } else {
             "no /dev/fuse".into()
         },

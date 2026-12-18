@@ -15,6 +15,7 @@ fsbridge-core.workspace = true
 fsbridge-partition.workspace = true
 fsbridge-probe.workspace = true
 fsbridge-engine.workspace = true
+fsbridge-mount.workspace = true
 fsbridge-native.workspace = true
 fsbridge-metadata.workspace = true
 fsbridge-integrity.workspace = true
