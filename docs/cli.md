@@ -28,7 +28,7 @@ symboliques sont résolus dans le volume (borne de 40 liens, `..` borné à la r
 | Commande | Rôle | État |
 |---|---|---|
 | `scan` | liste les disques de l'hôte (Linux, via `/sys/block`, n'ouvre rien) | ✅ Linux ; macOS/Windows : non implémenté (erreur explicite, `probe <chemin>` reste utilisable) |
-| `probe <img|dev>` | table de partitions + signatures de FS | ✅ |
+| `probe <img|dev>` | table de partitions + signatures de FS ; pour ZFS et ReFS, champ JSON `details` (étiquettes et uberblock ZFS ; en-tête, superbloc et point de contrôle ReFS) | ✅ |
 | `info <loc>` | informations du volume, avertissements (journal non rejoué…) | ✅ |
 | `ls [-l] [-R] <loc>` | liste | ✅ |
 | `stat [--follow] <loc>` | métadonnées complètes (xattrs, plages allouées) | ✅ |

@@ -72,6 +72,15 @@ fn main() {
         z ^ (z >> 31)
     };
     let probe = fsbridge_probe::probe(&MemDevice::new(img.clone())).expect("unknown filesystem");
+    if fsbridge_engine::backend_for(probe.kind).is_none() {
+        // Detection-only formats (ZFS, ReFS): nothing to walk; the probe
+        // itself is fuzzed by fsbridge-probe's `probefuzz` example.
+        println!(
+            "{}: detection only, no reader to fuzz (see probefuzz)",
+            probe.kind.name()
+        );
+        return;
+    }
     let no_csum = std::env::var_os("MUTFUZZ_NO_CSUM").is_some();
     let is_ext = matches!(
         probe.kind,

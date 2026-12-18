@@ -321,6 +321,7 @@ pub fn open_volume_with(
             uuid: None,
             label: None,
             notes: vec!["HFS+ volume located inside an APM / hybrid image".into()],
+            details: None,
         });
     }
     let pr = pr.ok_or_else(|| {
@@ -416,7 +417,20 @@ pub fn all_capabilities() -> Vec<Capabilities> {
         fsbridge_btrfs::btrfs_capabilities(),
         fsbridge_xfs::xfs_capabilities(),
     ];
-    for (fs, note) in [("zfs", "detection only"), ("refs", "detection only")] {
+    for (fs, note) in [
+        (
+            "zfs",
+            "detection only: `probe` decodes the vdev labels (pool name and GUID, version, \
+             config txg, state, vdev tree, features_for_read; SHA-256 label checksums \
+             verified) and reports the newest valid uberblock; files cannot be read",
+        ),
+        (
+            "refs",
+            "detection only: `probe` reports format version, cluster size, serial number \
+             (FSRS checksum verified, backup header compared), superblock and current \
+             checkpoint; metadata checksums not verified; files cannot be read",
+        ),
+    ] {
         v.push(detection_only(fs, note));
     }
     v

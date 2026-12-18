@@ -7,6 +7,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod refs;
+pub mod zfs;
+
 use fsbridge_block::{BlockDevice, BlockDeviceExt};
 use serde::Serialize;
 
@@ -75,6 +78,18 @@ pub struct ProbeResult {
     pub label: Option<String>,
     /// Extra facts (e.g. APFS: "container"; ext4: "needs_recovery").
     pub notes: Vec<String>,
+    /// Structured on-disk facts for formats FSBridge only detects (ZFS,
+    /// ReFS). Absent from the JSON when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Details>,
+}
+
+/// Format-specific structured detection results.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Details {
+    Zfs(Box<zfs::ZfsInfo>),
+    Refs(Box<refs::RefsInfo>),
 }
 
 fn rd(dev: &dyn BlockDevice, off: u64, len: usize) -> Option<Vec<u8>> {
@@ -101,6 +116,16 @@ pub fn uuid_string(b: &[u8]) -> String {
     )
 }
 
+/// Windows (mixed-endian) GUID text form of 16 bytes.
+pub fn guid_string(b: &[u8]) -> String {
+    let mut g = [0u8; 16];
+    g.copy_from_slice(&b[..16]);
+    g[0..4].reverse();
+    g[4..6].reverse();
+    g[6..8].reverse();
+    uuid_string(&g)
+}
+
 fn cstr(b: &[u8]) -> Option<String> {
     let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     let s = String::from_utf8_lossy(&b[..end]).trim_end().to_string();
@@ -118,16 +143,30 @@ pub fn probe_all(dev: &dyn BlockDevice) -> Vec<ProbeResult> {
     let mut out = Vec::new();
     let s0 = rd(dev, 0, 512);
     if let Some(b) = &s0 {
-        for f in [
-            probe_ntfs,
-            probe_exfat,
-            probe_refs,
-            probe_bitlocker,
-            probe_fat,
-        ] {
+        for f in [probe_ntfs, probe_exfat, probe_bitlocker, probe_fat] {
             if let Some(r) = f(b) {
                 out.push(r);
             }
+        }
+        if let Some(i) = refs::inspect(dev, b) {
+            out.push(ProbeResult {
+                kind: FsKind::Refs,
+                uuid: Some(i.serial.clone()),
+                label: None,
+                notes: i.notes(),
+                details: Some(Details::Refs(Box::new(i))),
+            });
+        } else if &b[3..7] == b"ReFS" {
+            out.push(ProbeResult {
+                kind: FsKind::Refs,
+                uuid: None,
+                label: None,
+                notes: vec![
+                    "ReFS signature without a valid FSRS volume header".into(),
+                    "detection only: FSBridge cannot read files from ReFS".into(),
+                ],
+                details: None,
+            });
         }
         if &b[0..6] == b"LUKS\xba\xbe" {
             out.push(simple(FsKind::Luks, cstr(&b[168..208]), None));
@@ -148,6 +187,7 @@ pub fn probe_all(dev: &dyn BlockDevice) -> Vec<ProbeResult> {
                 uuid: Some(uuid_string(&b[72..88])),
                 label: None,
                 notes: vec!["container (may hold several volumes)".into()],
+                details: None,
             });
         }
     }
@@ -178,11 +218,30 @@ pub fn probe_all(dev: &dyn BlockDevice) -> Vec<ProbeResult> {
             out.push(simple(FsKind::Iso9660, None, None));
         }
     }
-    // ZFS: uberblock array in label 0 at 128 KiB, magic 0x00bab10c.
-    if let Some(b) = rd(dev, 128 * 1024, 1024) {
+    // ZFS: the four vdev labels (configuration nvlist + uberblock ring,
+    // both checksummed). A bare uberblock magic in the first slot of label 0
+    // without any valid label is still reported, as before, but flagged.
+    if let Some(i) = zfs::inspect(dev) {
+        out.push(ProbeResult {
+            kind: FsKind::Zfs,
+            uuid: i.pool_guid.map(|g| g.to_string()),
+            label: i.pool_name.clone(),
+            notes: i.notes(),
+            details: Some(Details::Zfs(Box::new(i))),
+        });
+    } else if let Some(b) = rd(dev, 128 * 1024, 1024) {
         let m = le64(&b, 0);
         if m == 0x00ba_b10c || m == 0x0cb1_ba00_0000_0000 {
-            out.push(simple(FsKind::Zfs, None, None));
+            out.push(ProbeResult {
+                kind: FsKind::Zfs,
+                uuid: None,
+                label: None,
+                notes: vec![
+                    "uberblock magic only: no label or uberblock passed its checksum".into(),
+                    "detection only: FSBridge cannot read files from ZFS".into(),
+                ],
+                details: None,
+            });
         }
     }
     for ps in [4096u64, 8192, 16384, 65536] {
@@ -202,6 +261,7 @@ fn simple(kind: FsKind, uuid: Option<String>, label: Option<String>) -> ProbeRes
         uuid,
         label,
         notes: vec![],
+        details: None,
     }
 }
 
@@ -228,6 +288,7 @@ fn probe_ext(sb: &[u8]) -> ProbeResult {
         uuid: Some(uuid_string(&sb[0x68..0x78])),
         label: cstr(&sb[0x78..0x88]),
         notes,
+        details: None,
     }
 }
 
@@ -252,10 +313,6 @@ fn probe_exfat(b: &[u8]) -> Option<ProbeResult> {
         Some(format!("{:04X}-{:04X}", serial >> 16, serial & 0xFFFF)),
         None,
     ))
-}
-
-fn probe_refs(b: &[u8]) -> Option<ProbeResult> {
-    (&b[3..7] == b"ReFS").then(|| simple(FsKind::Refs, None, None))
 }
 
 fn probe_bitlocker(b: &[u8]) -> Option<ProbeResult> {

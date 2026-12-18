@@ -29,4 +29,8 @@ Priorités proposées, de la plus utile à la plus lointaine.
 ## Long terme
 9. Écriture vers des images **jetables** (FAT/exFAT d'abord), validée par
    `fsck` à chaque test, jamais activée par défaut sur un disque physique.
-10. ZFS / ReFS (P3) : détection enrichie, lecture si un oracle est disponible.
+10. ZFS / ReFS (P3) : détection enrichie **faite** (étiquettes et uberblock
+    ZFS contre zdb ; en-tête, superbloc et point de contrôle ReFS contre des
+    volumes Windows). Restent : vérifier les sommes des métadonnées ReFS ;
+    ReFS 1.x ; un pool ZFS créé par le module noyau (`zpool create`) et un
+    pool big-endian réel ; lecture seulement si un oracle est disponible.

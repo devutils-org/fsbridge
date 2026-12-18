@@ -662,8 +662,12 @@ name = "fsbridge-probe"
 version = "0.1.0"
 dependencies = [
  "fsbridge-block",
+ "fsbridge-partition",
  "proptest",
  "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

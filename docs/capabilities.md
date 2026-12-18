@@ -73,8 +73,8 @@
 - **xfs** : the log is never replayed (read-only); a dirty log (unclean unmount) is reported as a volume warning
 - **xfs** : CRC32C verified on all v5 metadata read (superblock, AG headers, inodes, bmbt, directory data, attribute and remote blocks); v4 volumes have no checksums
 - **xfs** : directory leaf/node hash blocks and free-space btrees are not read
-- **zfs** : detection only
-- **refs** : detection only
+- **zfs** : detection only: `probe` decodes the vdev labels (pool name and GUID, version, config txg, state, vdev tree, features_for_read; SHA-256 label checksums verified) and reports the newest valid uberblock; files cannot be read
+- **refs** : detection only: `probe` reports format version, cluster size, serial number (FSRS checksum verified, backup header compared), superblock and current checkpoint; metadata checksums not verified; files cannot be read
 
 ## Ce que « validé » veut dire ici
 

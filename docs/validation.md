@@ -16,11 +16,13 @@ utilisé.**
 | `cargo test -p fsbridge-btrfs --test lab_btrfs -- --ignored` | Btrfs : 11 variantes mkfs contre `btrfs restore` et la source | Docker (`--privileged` seulement pour l'image noyau, et seulement si btrfs est déjà chargé) |
 | `cargo test -p fsbridge-xfs --test lab_xfs -- --ignored` | XFS : variantes v4/v5 contre `xfs_db rdump`, `xfs_repair -n`, `getfattr` | Docker |
 | `cargo test -p fsbridge-ntfs --test ntfs_features -- --ignored` | NTFS : LZNT1, creux (plages contre `ntfsinfo`), recherche insensible à la casse contre lowntfs-3g | Docker |
+| `cargo test -p fsbridge-probe --test lab_zfs -- --ignored` | ZFS : étiquettes et uberblocks de 6 pools `ztest` (ashift 9/12/13, miroir, raidz2, dRAID, spares, l2cache) contre `zdb -l -u` et l'uberblock choisi par `zdb -e -u` ; dégâts (uberblock le plus récent, étiquette 0) ; refus de `ls` ; fuzz | Docker |
+| `FSBRIDGE_REFS_IMAGES=$(scripts/fetch-refs-fixtures.sh) cargo test -p fsbridge-probe --test lab_refs -- --ignored` | ReFS : 9 volumes écrits par Windows (corpus forefst, CC BY 4.0) contre leur manifeste ; cohérence en-tête/copie/superbloc/points de contrôle ; fuzz | réseau (2,9 Go, sha256 épinglés), ~3 Go disque |
 | `cargo test -p fsbridge-fat --test case_tz` | recherche insensible à la casse FAT/exFAT et `--fat-utc-offset` contre les réponses enregistrées du noyau, de mtools et de fsck.exfat | — |
 | `cargo test -p fsbridge-cli --test lab_foreign fat_exfat_case -- --ignored` | régénère et compare ces réponses (`FSBRIDGE_UPDATE_FIXTURES=1` met à jour les fixtures) | Docker (`--privileged` seulement pour attacher des images jetables en boucle) |
 | `cargo test -p fsbridge-apfs --test decmpfs -- --ignored` et `cargo test -p fsbridge-hfsplus --test decmpfs -- --ignored` | decmpfs : compresseurs indépendants (zlib Python, lzfse d'Apple), libfsapfs, libfshfs, hfsfuse | Docker |
 | `scripts/lab.sh [--quick]` | fmt, clippy `-D warnings`, tous les tests, labo étranger, fuzz court | Docker (sinon sauté, affiché) |
-| `scripts/fuzz.sh <dir-images> [N] [graines]` | fuzz par mutation de toutes les images d'un répertoire | — |
+| `scripts/fuzz.sh <dir-images> [N] [graines]` | fuzz par mutation de toutes les images d'un répertoire (lecteurs avec `mutfuzz`, sonde dont ZFS/ReFS avec `probefuzz`) | — |
 | `scripts/cross.sh [image]` | matrice de compilation croisée + tests de fumée émulés | zig, cargo-zigbuild, Docker |
 | `benchmarks/run.sh` | mesures de performance (voir `benchmarks/README.md`) | Docker (rsync) |
 | `fsbridge-lab gen|manifest|images|compare|bench-data|evict|measure` | briques du laboratoire | — |
@@ -53,6 +55,8 @@ xattrs `user.*` (dont 900 octets), un dépôt git à dates fixes.
 | XFS | `mkfs.xfs -p` (v4, v5, blocs 512 o à 64 KiB, répertoires 8k, inodes 2k) + images éditées (journal sale, ACL) | `xfs_db rdump` ; `xfs_repair -n` ; `getfattr` ; source |
 | FAT/exFAT (casse, fuseau) | `mkfs.vfat`/`mkfs.exfat` + noms Unicode (grec, cyrillique, ß/ẞ, ı/İ, pleine chasse, alias 8.3), tables up-case modifiées | pilotes noyau vfat/exfat montés en lecture seule (`time_offset=`), mtools, fsck.exfat |
 | decmpfs (APFS, HFS+) | constructeur synthétique APFS, volumes HFS+ fabriqués à la main ; flux produits par zlib (Python) et lzfse d'Apple | libfsapfs, libfshfs, hfsfuse ; contenu d'origine |
+| ZFS (détection) | `ztest` (OpenZFS 2.4.5 en espace utilisateur, Alpine 3.23) sur fichiers | `zdb -l -u` (étiquettes, anneaux) ; `zdb -e -u` (uberblock retenu par l'import) |
+| ReFS (détection) | Windows 10 et 11 (corpus forefst, DOI 10.5281/zenodo.24747110) | manifeste du corpus (version, cluster) ; somme FSRS documentée par Microsoft |
 | montage | `fsbridge mount` | lecture directe de la même image |
 | transfert | moteur | arbre attendu ; hachages ; `verify` |
 
@@ -120,5 +124,25 @@ bon octet avec hachages corrects.
   `DoneSet` contre un modèle, journal d'une version précédente repris ; à la
   main : copie interrompue avec l'ancien binaire reprise par le nouveau,
   200 000 fichiers, `verify` 200 000 ok.
+- ZFS (détection, 2026-12-18) : `ztest` est aléatoire (vdev, spares et
+  l2cache ajoutés en cours de route), les nombres varient d'un tirage à
+  l'autre. Dernier tirage complet : 6 pools, 25 fichiers vdev, 791 champs
+  identiques à `zdb -l -u` (étiquettes valides et abîmées, configuration,
+  arbre de vdev, `features_for_read`, uberblock le plus récent, nombre
+  d'uberblocks valides) ; uberblock le plus récent = celui retenu par
+  l'import pour les 6 pools ; après corruption de l'uberblock le plus récent
+  (4 étiquettes) et de l'étiquette 0 : txg 655 → 654, comme l'import,
+  « Bad label cksum » des deux côtés ; `ls` refusé (code 10) ; 7 200
+  mutants, 0 panique. (Tirage précédent : 28 fichiers, 1 050 champs.)
+  **Observations** : `zdb -l -u` affiche encore un uberblock corrompu (il ne
+  contrôle que le nombre magique ; FSBridge suit l'import, qui vérifie la
+  somme) ; l'anneau d'un périphérique auxiliaire neuf est un seul bloc de
+  128 KiB (uberblock txg 0) ; l'import ne revient pas d'un txg si une
+  étiquette a été réécrite au txg le plus récent (`vdev_validate`), le test
+  de dégâts choisit donc un pool où ce n'est pas le cas.
+- ReFS (détection) : 9 volumes Windows (3.4 ×5 dont 64 KiB et 2 TB, 3.7,
+  3.9, 3.10, 3.14) : version et cluster = manifeste, somme FSRS correcte,
+  version des points de contrôle = en-tête, copie de l'en-tête identique sauf
+  le volume mis à niveau (copie restée en 3.4) ; 4 500 mutants, 0 panique.
 - Fuzz : 0 panique échappée (voir `docs/security.md`), y compris par
   mutation des vraies images APFS (100 000 mutants), HFS+, Btrfs, XFS et NTFS.

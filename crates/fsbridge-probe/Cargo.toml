@@ -9,9 +9,13 @@ publish.workspace = true
 [dependencies]
 fsbridge-block.workspace = true
 serde.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+fsbridge-partition.workspace = true
+tempfile.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true
