@@ -12,11 +12,19 @@
 //! * every object read is **Fletcher-64 verified**, its oid checked and any
 //!   object newer than the checkpoint rejected.
 //!
+//! * transparently compressed files (`decmpfs`, `UF_COMPRESSED`): the
+//!   `com.apple.decmpfs` header and, for the chunked types, the
+//!   `com.apple.ResourceFork` attribute are decoded by `fsbridge-decmpfs`
+//!   (zlib, LZVN, LZFSE, stored); the file reports its uncompressed size and
+//!   both attributes are hidden from [`FilesystemReader::xattrs`], as macOS
+//!   hides them for a compressed file.
+//!
 //! Refused with [`FsError::Unsupported`] (never read as wrong data):
 //! encrypted volumes (FileVault / software encryption), volumes in the middle
 //! of an encryption change, sealed system volumes, Fusion containers,
-//! unknown incompatible features, and the *content* of transparently
-//! compressed (`decmpfs`) and dataless (cloud-evicted) files.
+//! unknown incompatible features, the *content* of dataless (cloud-evicted)
+//! files and of compressed files of a type not decoded (sparse, LZBITMAP,
+//! unknown), and compressed files that also have a non-empty data stream.
 //!
 //! The live file system is read; snapshots are ignored. By default volume 0
 //! of the container is opened ([`ApfsFs::open_volume`] selects another one;
@@ -35,6 +43,7 @@ use fsbridge_core::{
     caps::NameRules, Capabilities, CaseSensitivity, DirEntry, FileType, FilesystemReader, FsError,
     FsName, Metadata, NodeId, Result, Support, Timestamp, VolumeInfo, Xattr,
 };
+use fsbridge_decmpfs::{Decmpfs, ResourceFork, DECMPFS_XATTR, RESOURCE_FORK_XATTR};
 use raw::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -61,7 +70,8 @@ const XATTR_DATA_STREAM: u16 = 0x1;
 const XATTR_DATA_EMBEDDED: u16 = 0x2;
 
 const SYMLINK_XATTR: &str = "com.apple.fs.symlink";
-const DECMPFS_XATTR: &str = "com.apple.decmpfs";
+/// Opened compressed files kept (chunk tables, last chunk).
+const DECMPFS_CACHE_MAX: usize = 256;
 
 /// Caps on hostile input.
 const MAX_RECORDS: usize = 1 << 22;
@@ -74,6 +84,54 @@ const MAX_XATTR_TOTAL: u64 = 64 << 20;
 const MAX_RECORD_BYTES: usize = 256 << 20;
 const MAX_SYMLINK: u64 = 64 << 10;
 const EXTENT_CACHE_MAX: usize = 1024;
+
+/// Value of an extended attribute record, not yet read.
+#[derive(Debug, Clone)]
+enum XattrVal {
+    Embedded(Vec<u8>),
+    /// In a data stream: (stream object id, logical size).
+    Stream(u64, u64),
+}
+
+impl XattrVal {
+    fn len(&self) -> u64 {
+        match self {
+            XattrVal::Embedded(v) => v.len() as u64,
+            XattrVal::Stream(_, s) => *s,
+        }
+    }
+}
+
+/// A compressed file opened for reading, with its resource fork attribute.
+struct Compressed {
+    file: Decmpfs,
+    fork: Option<XattrVal>,
+}
+
+/// The `com.apple.ResourceFork` attribute seen as a resource fork.
+struct AttrFork<'a> {
+    fs: &'a ApfsFs,
+    val: &'a XattrVal,
+}
+
+impl ResourceFork for AttrFork<'_> {
+    fn len(&self) -> u64 {
+        self.val.len()
+    }
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let n = match self.val {
+            XattrVal::Embedded(v) => {
+                ResourceFork::read_exact_at(v, offset, buf)?;
+                buf.len()
+            }
+            XattrVal::Stream(oid, size) => self.fs.read_stream(*oid, *size, false, offset, buf)?,
+        };
+        if n != buf.len() {
+            return Err(corrupt("read past the end of com.apple.ResourceFork"));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Extent {
@@ -162,6 +220,7 @@ pub struct ApfsFs {
     norm_insensitive: bool,
     info: VolumeInfo,
     extent_cache: Mutex<HashMap<u64, Arc<Vec<Extent>>>>,
+    decmpfs_cache: Mutex<HashMap<u64, Arc<Compressed>>>,
 }
 
 impl ApfsFs {
@@ -279,6 +338,7 @@ impl ApfsFs {
             norm_insensitive,
             info,
             extent_cache: Mutex::new(HashMap::new()),
+            decmpfs_cache: Mutex::new(HashMap::new()),
         };
         let root = fs.inode(ROOT_DIR_INO)?;
         if root.file_type() != FileType::Directory {
@@ -478,39 +538,55 @@ impl ApfsFs {
         Ok(v)
     }
 
-    /// Raw extended attributes: (name, flags, value) with values resolved.
-    fn raw_xattrs(&self, id: u64, only: Option<&str>) -> Result<Vec<(String, Vec<u8>)>> {
+    /// Extended attribute records of `id` whose name passes `want`, values
+    /// not read yet.
+    fn xattr_vals(&self, id: u64, want: &dyn Fn(&str) -> bool) -> Result<Vec<(String, XattrVal)>> {
         let mut out = Vec::new();
-        let mut total = 0u64;
         for (k, v) in self.records(id, J_XATTR)? {
             let nlen = usize::from(le16(&k, 8)?);
             let name = cstr(slice(&k, 10, nlen)?)?;
-            if only.is_some_and(|o| o != name) {
+            if !want(&name) {
                 continue;
             }
             let flags = le16(&v, 0)?;
             let dlen = usize::from(le16(&v, 2)?);
             let data = slice(&v, 4, dlen)?;
-            let value = if flags & XATTR_DATA_EMBEDDED != 0 {
-                data.to_vec()
+            let val = if flags & XATTR_DATA_EMBEDDED != 0 {
+                XattrVal::Embedded(data.to_vec())
             } else if flags & XATTR_DATA_STREAM != 0 {
-                let xoid = le64(data, 0)?;
-                let size = le64(data, 8)?;
-                let cap = if name == SYMLINK_XATTR {
-                    MAX_SYMLINK
-                } else {
-                    MAX_XATTR_STREAM
-                };
-                // Checked before allocating: the per-inode total is bounded
-                // even when every record points at the same stream.
-                if total.saturating_add(size) > MAX_XATTR_TOTAL {
-                    return Err(FsError::Unsupported(format!(
-                        "apfs: extended attributes of inode {id} exceed the {MAX_XATTR_TOTAL}-byte limit"
-                    )));
-                }
-                self.read_stream_all(xoid, size, cap)?
+                XattrVal::Stream(le64(data, 0)?, le64(data, 8)?)
             } else {
                 return Err(corrupt(format!("xattr {name:?} has no data flag")));
+            };
+            out.push((name, val));
+        }
+        Ok(out)
+    }
+
+    /// Raw extended attributes whose name passes `want`: (name, value) with
+    /// values resolved.
+    fn raw_xattrs(&self, id: u64, want: &dyn Fn(&str) -> bool) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut out = Vec::new();
+        let mut total = 0u64;
+        for (name, val) in self.xattr_vals(id, want)? {
+            let value = match val {
+                XattrVal::Embedded(v) => v,
+                XattrVal::Stream(xoid, size) => {
+                    let cap = if name == SYMLINK_XATTR {
+                        MAX_SYMLINK
+                    } else {
+                        MAX_XATTR_STREAM
+                    };
+                    // Checked before allocating: the per-inode total is
+                    // bounded even when every record points at the same
+                    // stream.
+                    if total.saturating_add(size) > MAX_XATTR_TOTAL {
+                        return Err(FsError::Unsupported(format!(
+                            "apfs: extended attributes of inode {id} exceed the {MAX_XATTR_TOTAL}-byte limit"
+                        )));
+                    }
+                    self.read_stream_all(xoid, size, cap)?
+                }
             };
             total = total.saturating_add(value.len() as u64);
             if total > MAX_XATTR_TOTAL {
@@ -523,17 +599,74 @@ impl ApfsFs {
         Ok(out)
     }
 
-    fn decmpfs_size(&self, id: u64) -> Option<(u32, u64)> {
-        let x = self.raw_xattrs(id, Some(DECMPFS_XATTR)).ok()?;
-        let v = &x.first()?.1;
-        if le32(v, 0).ok()? != u32::from_le_bytes(*b"fpmc") {
-            return None;
+    /// The `com.apple.decmpfs` value of an inode, if any.
+    fn decmpfs_xattr(&self, id: u64) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .raw_xattrs(id, &|n| n == DECMPFS_XATTR)?
+            .into_iter()
+            .next()
+            .map(|x| x.1))
+    }
+
+    /// Open (or fetch from the cache) the compressed inode `ino`.
+    fn compressed(&self, ino: &Inode) -> Result<Arc<Compressed>> {
+        let lock = || self.decmpfs_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = lock().get(&ino.id) {
+            return Ok(c.clone());
         }
-        Some((le32(v, 4).ok()?, le64(v, 8).ok()?))
+        if ino.dstream.is_some_and(|d| d.0 > 0) {
+            return Err(FsError::Unsupported(format!(
+                "apfs: inode {} is flagged compressed but also has a non-empty data stream",
+                ino.id
+            )));
+        }
+        let mut header = None;
+        let mut fork = None;
+        for (name, val) in
+            self.xattr_vals(ino.id, &|n| n == DECMPFS_XATTR || n == RESOURCE_FORK_XATTR)?
+        {
+            if name == DECMPFS_XATTR {
+                header = Some(val);
+            } else {
+                fork = Some(val);
+            }
+        }
+        let header = match header {
+            Some(XattrVal::Embedded(v)) => v,
+            Some(XattrVal::Stream(oid, size)) => {
+                self.read_stream_all(oid, size, MAX_XATTR_STREAM)?
+            }
+            None => {
+                return Err(corrupt(format!(
+                    "inode {} is flagged compressed but has no {DECMPFS_XATTR} attribute",
+                    ino.id
+                )))
+            }
+        };
+        let file = {
+            let f = fork.as_ref().map(|val| AttrFork { fs: self, val });
+            Decmpfs::open(&header, f.as_ref().map(|f| f as &dyn ResourceFork))
+                .map_err(|e| annotate(e, ino.id))?
+        };
+        let c = Arc::new(Compressed { file, fork });
+        let mut g = lock();
+        if g.len() >= DECMPFS_CACHE_MAX {
+            g.clear();
+        }
+        g.insert(ino.id, c.clone());
+        Ok(c)
+    }
+
+    fn read_compressed(&self, ino: &Inode, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        let c = self.compressed(ino)?;
+        let f = c.fork.as_ref().map(|val| AttrFork { fs: self, val });
+        c.file
+            .read_at(f.as_ref().map(|f| f as &dyn ResourceFork), offset, buf)
+            .map_err(|e| annotate(e, ino.id))
     }
 
     fn symlink_target(&self, id: u64) -> Result<Vec<u8>> {
-        let x = self.raw_xattrs(id, Some(SYMLINK_XATTR))?;
+        let x = self.raw_xattrs(id, &|n| n == SYMLINK_XATTR)?;
         let mut t = x
             .into_iter()
             .next()
@@ -568,6 +701,15 @@ impl ApfsFs {
                 Ok((e.logical, e.len, phys))
             })
             .collect()
+    }
+}
+
+/// Name the inode in a decmpfs error.
+fn annotate(e: FsError, id: u64) -> FsError {
+    match e {
+        FsError::Corrupt(m) => FsError::Corrupt(format!("apfs inode {id}: {m}")),
+        FsError::Unsupported(m) => FsError::Unsupported(format!("apfs inode {id}: {m}")),
+        e => e,
     }
 }
 
@@ -629,17 +771,23 @@ pub fn apfs_capabilities() -> Capabilities {
         ),
         directory_listing: Support::Full,
         file_reading: Support::partial(
-            "decmpfs-compressed and dataless (cloud-evicted) files are refused; volume 0 by default",
+            "dataless (cloud-evicted) files and decmpfs types 5, 13/14 (LZBITMAP) and unknown are \
+             refused; volume 0 by default",
         ),
         random_access: Support::Full,
         symlinks: Support::Full,
         hard_links: Support::Full,
         extended_attributes: Support::partial(
-            "exposed as user.<name>; com.apple.fs.* (symlink target) hidden",
+            "exposed as user.<name>; com.apple.fs.* (symlink target) hidden, and \
+             com.apple.decmpfs / com.apple.ResourceFork of compressed files hidden (as macOS)",
         ),
         acl: Support::No,
         sparse_files: Support::partial("holes read as zeros and reported as data ranges; not validated on a real sparse fixture"),
-        compression: Support::No,
+        compression: Support::partial(
+            "decmpfs decompressed transparently: types 1, 3/4 (zlib), 7/8 (LZVN), 9/10 (stored, \
+             0xCC marker), 11/12 (LZFSE); types 5 (sparse), 13/14 (LZBITMAP) and unknown types \
+             refused; validated on synthetic images only (no macOS-written compressed fixture)",
+        ),
         encryption: Support::No,
         write: Support::No,
         posix_mode: true,
@@ -684,8 +832,17 @@ impl FilesystemReader for ApfsFs {
         let ino = self.inode(node)?;
         let ft = ino.file_type();
         let size = match ft {
+            // Without a decmpfs attribute the flag cannot be honoured (reads
+            // are refused); the size on disk is reported.
             FileType::Regular if ino.bsd_flags & UF_COMPRESSED != 0 => {
-                self.decmpfs_size(node).map_or(0, |(_, s)| s)
+                match self.decmpfs_xattr(node)? {
+                    Some(x) => {
+                        fsbridge_decmpfs::Header::parse(&x)
+                            .map_err(|e| annotate(e, node))?
+                            .size
+                    }
+                    None => ino.dstream.map_or(0, |d| d.0),
+                }
             }
             FileType::Regular => ino.dstream.map_or(0, |d| d.0),
             FileType::Symlink => self.symlink_target(node)?.len() as u64,
@@ -769,18 +926,13 @@ impl FilesystemReader for ApfsFs {
                 )))
             }
         }
-        if ino.bsd_flags & UF_COMPRESSED != 0 {
-            let kind = self
-                .decmpfs_size(node)
-                .map_or("unknown".to_string(), |(t, _)| t.to_string());
-            return Err(FsError::Unsupported(format!(
-                "apfs: inode {node} is transparently compressed (decmpfs type {kind}); decompression is not implemented"
-            )));
-        }
         if ino.bsd_flags & SF_DATALESS != 0 {
             return Err(FsError::Unsupported(format!(
                 "apfs: inode {node} is dataless (content evicted to the cloud)"
             )));
+        }
+        if ino.bsd_flags & UF_COMPRESSED != 0 {
+            return self.read_compressed(&ino, offset, buf);
         }
         let Some((size, _)) = ino.dstream else {
             return Ok(0);
@@ -797,10 +949,17 @@ impl FilesystemReader for ApfsFs {
     }
 
     fn xattrs(&self, node: NodeId) -> Result<Vec<Xattr>> {
+        // macOS hides the decmpfs header and the resource fork of a
+        // compressed file (they are its content). Filtered before reading,
+        // so a large resource fork is never materialised.
+        let compressed = self.inode(node)?.bsd_flags & UF_COMPRESSED != 0;
+        let want = |n: &str| {
+            !n.starts_with("com.apple.fs.")
+                && !(compressed && (n == DECMPFS_XATTR || n == RESOURCE_FORK_XATTR))
+        };
         Ok(self
-            .raw_xattrs(node, None)?
+            .raw_xattrs(node, &want)?
             .into_iter()
-            .filter(|(n, _)| !n.starts_with("com.apple.fs."))
             .map(|(n, value)| Xattr {
                 name: format!("user.{n}"),
                 value,

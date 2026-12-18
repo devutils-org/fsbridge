@@ -1,0 +1,56 @@
+{
+ "files": {
+  "lines": {
+   "outputs": {
+    "chunk-00000.lzfse": true,
+    "chunk-00000.lzvn": true,
+    "chunk-00000.zlib": true,
+    "chunk-00001.lzfse": true,
+    "chunk-00001.lzvn": true,
+    "chunk-00001.zlib": true,
+    "chunk-00002.lzfse": true,
+    "chunk-00002.lzvn": true,
+    "chunk-00002.zlib": true,
+    "whole.lzfse": true,
+    "whole.lzvn": true,
+    "whole.zlib": true
+   },
+   "size": 150000
+  },
+  "random": {
+   "outputs": {
+    "chunk-00000.lzfse": true,
+    "chunk-00000.lzvn": true,
+    "chunk-00000.zlib": true,
+    "whole.lzfse": true,
+    "whole.lzvn": true,
+    "whole.zlib": true
+   },
+   "size": 3000
+  },
+  "small": {
+   "outputs": {
+    "chunk-00000.lzfse": true,
+    "chunk-00000.lzvn": true,
+    "chunk-00000.zlib": true,
+    "whole.lzfse": true,
+    "whole.lzvn": true,
+    "whole.zlib": true
+   },
+   "size": 1500
+  },
+  "text": {
+   "outputs": {
+    "chunk-00000.lzfse": true,
+    "chunk-00000.lzvn": true,
+    "chunk-00000.zlib": true,
+    "whole.lzfse": true,
+    "whole.lzvn": true,
+    "whole.zlib": true
+   },
+   "size": 24000
+  }
+ },
+ "lzfse_commit": "e634ca58b4821d9f3d560cdc6df5dec02ffc93fd",
+ "zlib_version": "1.4"
+}

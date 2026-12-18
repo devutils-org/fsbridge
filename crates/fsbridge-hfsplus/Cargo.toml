@@ -9,11 +9,13 @@ publish.workspace = true
 [dependencies]
 fsbridge-block.workspace = true
 fsbridge-core.workspace = true
+fsbridge-decmpfs.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
 serde_json.workspace = true
 blake3.workspace = true
+sha2.workspace = true
 fsbridge-testkit = { path = "../fsbridge-testkit" }
 tempfile.workspace = true
 

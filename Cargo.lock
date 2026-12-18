@@ -463,6 +463,7 @@ version = "0.1.0"
 dependencies = [
  "fsbridge-block",
  "fsbridge-core",
+ "fsbridge-decmpfs",
  "fsbridge-partition",
  "proptest",
  "serde_json",
@@ -532,6 +533,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsbridge-decmpfs"
+version = "0.1.0"
+dependencies = [
+ "fsbridge-core",
+ "miniz_oxide",
+ "proptest",
+]
+
+[[package]]
 name = "fsbridge-engine"
 version = "0.1.0"
 dependencies = [
@@ -576,9 +586,11 @@ dependencies = [
  "blake3",
  "fsbridge-block",
  "fsbridge-core",
+ "fsbridge-decmpfs",
  "fsbridge-testkit",
  "proptest",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 

@@ -69,6 +69,8 @@ pub struct Inode {
     pub gid: u32,
     pub time: u64,
     pub size: Option<u64>,
+    /// BSD flags (`UF_COMPRESSED` = 0x20).
+    pub bsd_flags: u32,
 }
 
 /// File-system model: inodes + extra records (dir entries, xattrs,
@@ -103,6 +105,7 @@ impl Fs {
                 gid: 0,
                 time: T0,
                 size: None,
+                bsd_flags: 0,
             },
         );
         Self {
@@ -128,6 +131,7 @@ impl Fs {
                 gid: 20,
                 time: T0 + id * 1_000_001,
                 size,
+                bsd_flags: 0,
             },
         );
         id
@@ -193,6 +197,66 @@ impl Fs {
         id
     }
 
+    /// Store `content` in fresh data blocks as a data stream of a new object
+    /// id (with its `j_dstream_id` record); returns the object id.
+    pub fn stream(&mut self, content: &[u8]) -> u64 {
+        let oid = self.next;
+        self.next += 1;
+        self.extra
+            .push((hdr(oid, J_DSTREAM_ID), 1u32.to_le_bytes().to_vec()));
+        if !content.is_empty() {
+            let phys = DATA_BASE + self.data.len() as u64;
+            for c in content.chunks(BS) {
+                let mut b = c.to_vec();
+                b.resize(BS, 0);
+                self.data.push(b);
+            }
+            let len = content.len().div_ceil(BS) * BS;
+            self.extent(oid, 0, len as u64, phys);
+        }
+        oid
+    }
+
+    /// Extended attribute stored in a data stream (`j_xattr_dstream_t`).
+    pub fn xattr_stream(&mut self, id: u64, name: &str, content: &[u8]) {
+        let oid = self.stream(content);
+        let size = content.len() as u64;
+        let mut d = oid.to_le_bytes().to_vec();
+        d.extend_from_slice(&size.to_le_bytes()); // j_dstream_t.size
+        d.extend_from_slice(&(size.div_ceil(BS as u64) * BS as u64).to_le_bytes());
+        d.extend_from_slice(&[0u8; 24]); // crypto id, bytes written / read
+        self.xattr_raw(id, name, 0x1, &d);
+    }
+
+    /// Extended attribute embedded when it fits (at most 3804 bytes, as
+    /// `XATTR_MAX_EMBEDDED_SIZE`), else in a data stream.
+    pub fn xattr_auto(&mut self, id: u64, name: &str, content: &[u8]) {
+        if content.len() <= 3804 {
+            self.xattr(id, name, content);
+        } else {
+            self.xattr_stream(id, name, content);
+        }
+    }
+
+    /// A transparently compressed file: `UF_COMPRESSED`, no data stream,
+    /// `com.apple.decmpfs` and (optionally) `com.apple.ResourceFork`.
+    pub fn compressed(
+        &mut self,
+        parent: u64,
+        name: &str,
+        decmpfs: &[u8],
+        rsrc: Option<&[u8]>,
+    ) -> u64 {
+        let id = self.new_inode(parent, 0o100644, None);
+        self.inodes.get_mut(&id).unwrap().bsd_flags = 0x20;
+        self.drec(parent, name, id, 8);
+        self.xattr_auto(id, "com.apple.decmpfs", decmpfs);
+        if let Some(r) = rsrc {
+            self.xattr_auto(id, "com.apple.ResourceFork", r);
+        }
+        id
+    }
+
     /// A second directory entry for an existing inode.
     pub fn hard_link(&mut self, parent: u64, name: &str, id: u64) {
         self.inodes.get_mut(&id).unwrap().nlink += 1;
@@ -236,6 +300,7 @@ impl Fs {
         put64(&mut v, 32, i.time + 2); // change
         put64(&mut v, 40, i.time + 3); // access
         put32(&mut v, 56, i.nlink);
+        put32(&mut v, 68, i.bsd_flags);
         put32(&mut v, 72, i.uid);
         put32(&mut v, 76, i.gid);
         put16(&mut v, 80, i.mode);

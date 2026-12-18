@@ -1,0 +1,17 @@
+[package]
+name = "fsbridge-decmpfs"
+description = "Apple decmpfs (HFS+/APFS transparent compression) decoder: zlib, LZVN, LZFSE, in safe Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fsbridge-core.workspace = true
+miniz_oxide = "0.8"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
