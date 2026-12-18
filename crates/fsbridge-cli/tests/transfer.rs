@@ -396,7 +396,6 @@ fn windows_like_destination_translation_and_preserve_sidecar() {
     );
 }
 
-#[cfg(target_os = "linux")]
 fn xattr_get(p: &Path, n: &str) -> Option<Vec<u8>> {
     // `getfattr` may be absent (e.g. CI runners): a spawn error must fall
     // through to the fallback, not return None (bug found by CI).
