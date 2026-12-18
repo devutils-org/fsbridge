@@ -41,4 +41,4 @@ codegen-units = 4
 
 [workspace.lints.clippy]
 type_complexity = "allow"
-chunks_exact_with_const_size = "allow"
+chunks_exact_to_as_chunks = "allow"
