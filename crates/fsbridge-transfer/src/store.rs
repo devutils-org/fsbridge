@@ -8,9 +8,10 @@
 //! write buffer. Only the record offsets stay in memory (8 bytes per entry,
 //! kept by the callers).
 //!
-//! The spill file is private (`0600` on Unix) and unlinked right after
-//! creation on Unix (the kernel reclaims it even after a crash); elsewhere
-//! it is removed on drop. Records are re-validated when decoded: a
+//! The spill file is private (`0600` on Unix, not shared on Windows). On
+//! Unix it is unlinked right after creation and on Windows it is opened
+//! delete-on-close, so the system reclaims it even after a crash; on other
+//! platforms it is removed on drop. Records are re-validated when decoded: a
 //! truncated or corrupted spill file yields an error, never a panic or
 //! wrong data.
 
@@ -42,7 +43,23 @@ struct Spill {
     flushed: u64,
     /// Pending bytes (logical offsets `flushed..len`).
     wbuf: Vec<u8>,
+    /// Test hook: make writes fail.
+    #[cfg(test)]
+    fail_writes: bool,
     _guard: RemoveOnDrop,
+}
+
+impl Spill {
+    /// Write the pending buffer at `flushed` (does not clear it).
+    fn write_pending(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        if self.fail_writes {
+            return Err(io::Error::other("injected write failure"));
+        }
+        pwrite_all(&self.file, &self.wbuf, self.flushed)?;
+        self.flushed += self.wbuf.len() as u64;
+        Ok(())
+    }
 }
 
 /// Removes the spill file on drop where it could not be unlinked while open.
@@ -125,6 +142,16 @@ fn create_spill(dir: &Path) -> io::Result<(File, PathBuf)> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         oo.mode(0o600);
+    }
+    #[cfg(windows)]
+    {
+        // Not shared with anyone, and deleted by the system when the handle
+        // is closed, including when the process is killed.
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        oo.share_mode(0)
+            .custom_flags(FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE);
     }
     let file = oo.open(&path)?;
     #[cfg(unix)]
@@ -231,6 +258,8 @@ impl RecordLog {
                 file,
                 flushed,
                 wbuf: Vec::with_capacity(IO_BLOCK),
+                #[cfg(test)]
+                fail_writes: false,
                 _guard: RemoveOnDrop(path),
             });
         }
@@ -240,11 +269,18 @@ impl RecordLog {
                 self.mem.push(rec);
             }
             Some(s) => {
+                let before = s.wbuf.len();
                 s.wbuf.extend_from_slice(&hdr);
                 s.wbuf.extend_from_slice(rec);
                 if s.wbuf.len() >= IO_BLOCK {
-                    pwrite_all(&s.file, &s.wbuf, s.flushed)?;
-                    s.flushed += s.wbuf.len() as u64;
+                    if let Err(e) = s.write_pending() {
+                        // The record is not part of the log: drop its bytes
+                        // so that the logical length and the buffer stay in
+                        // step (later offsets must not be shifted). The
+                        // pending bytes are written again by the next flush.
+                        s.wbuf.truncate(before);
+                        return Err(e);
+                    }
                     s.wbuf.clear();
                     // A huge record must not keep a huge buffer alive.
                     s.wbuf.shrink_to(IO_BLOCK);
@@ -516,6 +552,43 @@ mod tests {
         assert!(!check(u64::MAX));
         assert!(check(0));
         assert!(check(64 << 10));
+    }
+
+    /// A failed spill write must leave the log consistent: the failed
+    /// record is not part of it and every later record is read back intact.
+    #[test]
+    fn failed_spill_write_keeps_offsets_consistent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = RecordLog::new(0, dir.path().to_path_buf());
+        let small = vec![7u8; 100];
+        let first = log.append(&small).unwrap();
+        log.spill.as_mut().unwrap().fail_writes = true;
+        // Fill the write buffer until a flush is attempted (and fails).
+        let mut kept = vec![(first, small.clone())];
+        let err = loop {
+            let rec: Vec<u8> = (0..1000u32)
+                .map(|k| (k + kept.len() as u32) as u8)
+                .collect();
+            match log.append(&rec) {
+                Ok(o) => kept.push((o, rec)),
+                Err(e) => break e,
+            }
+        };
+        assert!(err.to_string().contains("injected"), "{err}");
+        log.spill.as_mut().unwrap().fail_writes = false;
+        let after: Vec<u8> = vec![42; 333];
+        let o = log.append(&after).unwrap();
+        kept.push((o, after));
+        for (o, r) in &kept {
+            assert_eq!(&log.get(*o).unwrap(), r);
+        }
+        let mut rd = log.reader();
+        let mut n = 0;
+        while let Some((o, r)) = rd.next_record().unwrap() {
+            assert_eq!((o, r), (kept[n].0, &kept[n].1[..]));
+            n += 1;
+        }
+        assert_eq!(n, kept.len());
     }
 
     #[test]
