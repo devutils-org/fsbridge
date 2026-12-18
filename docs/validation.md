@@ -81,7 +81,7 @@ bon octet avec hachages corrects.
 
 ## Résultats (2026-12-18, Linux x86_64, `main` après fusion des 5 chantiers)
 
-- `cargo test --workspace` : 206 tests réussis, 0 échec, 15 ignorés (labos
+- `cargo test --workspace` : 246 tests réussis, 0 échec, 25 ignorés (labos
   Docker, lancés séparément).
 - CI GitHub : Linux, Windows et macOS natifs au vert.
 - ext4 : 11 variantes × 494 entrées, 0 écart ; GPT et MBR à 2 partitions.

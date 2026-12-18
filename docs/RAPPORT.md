@@ -9,17 +9,19 @@ Ce rapport distingue toujours **testé** (exécuté ici, résultat observé),
 
 ## 1. Résumé
 
-FSBridge est un espace de travail Rust de 19 crates (≈ 25 000 lignes de code, ≈ 34 000 avec les tests) qui :
+FSBridge est un espace de travail Rust de 20 crates (≈ 25 000 lignes de code, ≈ 34 000 avec les tests) qui :
 
 - lit **ext2/3/4, FAT12/16/32, exFAT, NTFS, APFS, HFS+/HFSX, Btrfs et
   XFS** depuis des images ou périphériques, sans montage, en lecture seule
   stricte (APFS et HFS+ : partiellement, voir §3) ;
-- détecte en plus ZFS, ReFS, LUKS, BitLocker, LVM2, squashfs, ISO9660, swap
+- détecte en plus ZFS (étiquettes, uberblock le plus récent) et ReFS (en-tête,
+  superbloc, point de contrôle), LUKS, BitLocker, LVM2, squashfs, ISO9660, swap
   (sans les lire) ;
 - découvre les tables MBR (avec EBR) et GPT ;
 - copie vers le système de fichiers de l'hôte avec : concurrence bornée en
   mémoire, BLAKE3/SHA-256, trois niveaux de vérification, journal et reprise
-  vérifiée par hash, annulation, dry-run, limitation de débit, contrôle
+  vérifiée par hash (y compris après un arrêt brutal), `verify` en flux,
+  copie rapide hôte → hôte optionnelle (`copy_file_range`, reflink), annulation, dry-run, limitation de débit, contrôle
   d'espace, gestion des fichiers creux, des liens physiques et symboliques,
   traduction des noms et des métadonnées (strict/compatible/preserve) avec
   manifeste restaurable, sans jamais écraser ni supprimer la source ;
@@ -29,7 +31,7 @@ FSBridge est un espace de travail Rust de 19 crates (≈ 25 000 lignes de code, 
 - est accompagné d'un laboratoire reproductible fondé sur des **oracles
   indépendants**, d'un fuzzing par mutation, de mesures de performance avec
   résultats bruts, de `cargo deny`, d'une CI GitHub (Linux, macOS, Windows
-  natifs) au vert et de 10 ADR.
+  natifs) au vert et de 11 ADR.
 
 ## 2. Ce qui fonctionne réellement (testé)
 
@@ -45,7 +47,13 @@ FSBridge est un espace de travail Rust de 19 crates (≈ 25 000 lignes de code, 
 | HFS+/HFSX | hybride xorriso, mkfs.hfsplus, images dfvfs (dont APM) ; hfsfuse et Sleuth Kit | 6 303 entrées, **0 écart** |
 | Btrfs | 11 variantes `mkfs.btrfs --rootdir` (xxhash/sha256/blake2, nœuds 4k/64k, zlib/lzo/zstd, DUP, mixte, sous-volumes) ; `btrfs restore` | 194 entrées × 11, **0 écart** ; `btrfs check` propre |
 | XFS | 8 variantes `mkfs.xfs -p` (v4/v5, blocs 512 o–64 KiB) ; `xfs_db rdump`, `getfattr` | 3 566 entrées × 8, **0 écart** ; 309 xattrs |
-| FAT/exFAT : casse et fuseau | pilotes noyau vfat/exfat (lecture seule), mtools, fsck.exfat ; 43 noms Unicode, tables up-case modifiées | exFAT 42/43 identiques au noyau (écart : point final) ; FAT : chaque écart dans une liste vérifiée ; 210 dates identiques avec `time_offset=` |
+| Btrfs multi-périphériques | `mkfs.btrfs -d raid1/raid10/raid0/raid1c3/single/raid5` sur 2–4 images jetables peuplées par le noyau ; montage noyau `ro` (et `subvol=`) | 4 684 entrées, **0 écart** ; lecture dégradée = vue noyau ; copies abîmées → bonne donnée ou erreur listant chaque copie ; RAID5/6 refusé |
+| XFS temps réel | 9 variantes (classique, v4, groupes temps réel, zoned) écrites par le noyau dans un invité QEMU jetable ; montage `ro,rtdev=`, `xfs_db -R rdump` | 604 entrées × 9, **0 écart** ; sans l'image temps réel : refus explicite des seuls fichiers temps réel |
+| ZFS (détection) | pools `ztest` (OpenZFS 2.4.5) ; `zdb -l -u`, `zdb -e -u` | 791 champs, **0 écart** ; uberblock retenu = celui de l'import (6/6) |
+| ReFS (détection) | 9 volumes écrits par Windows (corpus forefst, CC BY 4.0) | version et cluster = manifeste ; somme d'en-tête correcte ; **sans oracle logiciel indépendant** |
+| Reprise après arrêt brutal | `fsbridge copy` tué par SIGKILL (13 sur l'hôte, 16 en conteneur), puis `resume` | arbre identique (`rsync -c`, `diff -r`), `verify` 0 ; l'ancien code refusait la reprise |
+| Copie rapide hôte | `--fast-copy auto|reflink` sur tmpfs/ext4/Btrfs (images jetables) ; `cp --reflink`, `sha256sum`, `filefrag` | 20 copies identiques ; clones exactement là où `cp --reflink=always` réussit ; XFS non testé localement |
+| FAT/exFAT : casse et fuseau | pilotes noyau vfat/exfat (lecture seule), mtools, fsck.exfat ; 43 noms Unicode, tables up-case modifiées | exFAT 43/43 et 1 422/1 422 variantes de casse (689 caractères) identiques au noyau ; noms à point/espace final : 26 recherches, comportement noyau documenté, 9 écarts voulus ; FAT : chaque écart dans une liste vérifiée ; 210 dates identiques avec `time_offset=` |
 | decmpfs (APFS, HFS+) | compresseurs indépendants (zlib, lzfse d'Apple) ; libfsapfs, libfshfs, hfsfuse | 41 + 40 fichiers identiques à l'original ; écarts des oracles tous expliqués par leur source ; **images synthétiques seulement** |
 | NTFS sécurité | `initialized_size` abaissé dans une copie d'image | zéros au-delà (et le test échoue bien si la protection est retirée) |
 | Transfert | 8 scénarios (`tests/transfer.rs`) | copie complète conforme ; dry-run sans écriture ; collisions jamais écrasées ; `strict` refuse ; noms Windows + sidecar + restauration ; reprise après annulation au bon octet ; secteurs défectueux → un seul fichier en échec ; déconnexion → Partial/Cancelled ; corruption silencieuse détectée (BLAKE3 et SHA-256) |
@@ -55,7 +63,7 @@ FSBridge est un espace de travail Rust de 19 crates (≈ 25 000 lignes de code, 
 | CI GitHub | `.github/workflows/ci.yml` sur `devutils-org/fsbridge` | lint, deny, tests Linux, **tests natifs macOS et Windows**, labo étranger, compilation croisée : tout au vert |
 | Qualité | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo deny check` | propres |
 
-Total `cargo test --workspace` : 206 tests réussis, 0 échec, 15 ignorés
+Total `cargo test --workspace` : 246 tests réussis, 0 échec, 25 ignorés
 (laboratoires Docker lancés séparément : tous réussis). Les « tests » proptest
 représentent chacun des centaines de cas.
 
@@ -79,16 +87,23 @@ représentent chacun des centaines de cas.
 - **HFS+** : decmpfs décodé (images synthétiques seulement ; types 5, 13/14
   refusés) ; liens physiques de répertoires (Time Machine)
   dupliqués à la copie ; pas d'image macOS au-delà de dfvfs.
-- **Btrfs** : un seul périphérique (SINGLE/DUP) ; RAID et multi-périphériques
-  refusés.
-- **XFS** : périphérique temps réel refusé ; journal jamais rejoué.
-- **ZFS, ReFS (P3)** : détection seule.
+- **Btrfs** : RAID5/6 refusé (pas de reconstruction par parité) ;
+  multi-périphériques validé sur images seulement.
+- **XFS** : `zone_gaps` refusé ; en format temps réel classique, une mauvaise
+  image temps réel de bonne taille n'est pas détectable (avertissement) ;
+  journal jamais rejoué.
+- **ZFS, ReFS (P3)** : détection seule ; ReFS sans oracle logiciel
+  indépendant, sommes des blocs de métadonnées non vérifiées ; ZFS sans pool
+  `zpool create` noyau.
+- **Reprise** : garantie contre la mort du processus ; contre une coupure de
+  courant, seul `strict` ordonne journal puis renommage (non essayé).
 - **Écriture vers un FS étranger** : non implémentée, par conception (ADR 0001).
 - **NTFS** : EFS, WOF/CompactOS, reparse dedup/cloud refusés ; ACL Windows
   non traduites.
 - **ext4** : contenu fscrypt refusé ; casefold en recherche exacte.
 - **FAT** : heure locale lue comme UTC sauf `--fat-utc-offset` ; repli de
-  casse non vérifié face à Windows.
+  casse et noms à point/espace final vérifiés face aux pilotes Linux, pas
+  face à Windows.
 - **Montage** : macOS non testé, Windows (WinFsp/Dokan) non implémenté.
 - **`scan`** : Linux seulement.
 - **cargo-fuzz** : non utilisé (chaîne nightly absente) ; remplacé par un
@@ -142,6 +157,9 @@ Interprétation (détails dans `benchmarks/README.md`) :
 | reprise : une écriture du fichier de débordement en échec décalait tous les enregistrements suivants | revue de l'agent | octets rejetés, test d'injection de faute |
 | decmpfs : amplification mémoire (256 fichiers × 16 MiB en cache) | revue adversariale | cache borné à 64 KiB par fichier |
 | 10 défauts majeurs dans les 4 nouveaux lecteurs et NTFS (débordements, boucles, données périmées, contrôles manquants) | revue adversariale par agent | corrigés avec un test qui échouait avant |
+| reprise après arrêt brutal refusée (lignes `done` restées dans un tampon, entrées en place traitées comme collisions) ; fifos non journalisées ; erreurs d'écriture du journal ignorées | test SIGKILL | enregistrement `started`, écriture non tamponnée, revérification à la reprise, fin déchirée tolérée |
+| la sonde de capacités du lecteur hôte créait des fichiers dans la **source** (et le dry-run dans le parent de la destination) | test de reprise | sonde en lecture seule ; test de non-régression |
+| Btrfs : un sous-volume imbriqué apparaissait plein dans un instantané | oracle noyau | répertoire vide, comme le noyau |
 
 ## 6. Décisions principales
 
@@ -194,8 +212,10 @@ images de test APFS téléchargées dans `fixtures/generated/` (ignoré par git)
    sur de vrais fichiers compressés.
 2. Essais manuels sur un vrai Windows et un vrai Mac (copie depuis de vraies
    clés/disques en lecture seule) ; `scan` macOS/Windows.
-3. `verify` en flux ; reprise après arrêt brutal (journal en tampon).
-4. Btrfs multi-périphériques, XFS temps réel, choix du sous-volume Btrfs.
+3. Recherche indexée dans le lecteur hôte ; essai de coupure de courant
+   réelle (machine virtuelle) pour `strict`.
+4. Btrfs RAID5/6 ; validation multi-périphériques et XFS temps réel sur
+   disques réels ; copie rapide Windows (ReFS/Dev Drive).
 5. Suivre les signalements en amont (section 6).
 6. Montage macOS/Windows.
 7. Écriture FAT/exFAT vers images jetables, validée par `fsck`, jamais par
