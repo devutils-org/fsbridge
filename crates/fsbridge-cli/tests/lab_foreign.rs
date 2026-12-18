@@ -169,6 +169,10 @@ fn fat_exfat_ntfs_match_references() {
         dir.path(),
     );
 
+    // NTFS sparse files: holes come from the data runs and the copy to the
+    // host is sparse again.
+    ntfs_sparse_copy(&out.join("ntfs-full.img"), &full, dir.path());
+
     // Transfer exFAT -> host and check content.
     let dst = dir.path().join("copy");
     let bin = env!("CARGO_BIN_EXE_fsbridge");
@@ -237,4 +241,67 @@ fn ntfs_initialized_size_is_honoured(img: &Path, original: &Path, tmp: &Path) {
         got[orig.len() / 2..].iter().all(|&b| b == 0),
         "stale bytes past initialized_size leaked"
     );
+}
+
+fn ntfs_sparse_copy(img: &Path, full: &Path, tmp: &Path) {
+    use fsbridge_core::ReaderExt;
+    use std::os::unix::fs::MetadataExt;
+    let vol = fsbridge_engine::open_volume(img, None).unwrap();
+    let path = fsbridge_core::VPath::parse("/sparse/sparse.bin").unwrap();
+    let node = vol.reader.resolve(&path, false).unwrap();
+    let ranges = vol
+        .reader
+        .data_ranges(node)
+        .unwrap()
+        .expect("ntfs reports data ranges");
+    let data: u64 = ranges.iter().map(|r| r.1).sum();
+    assert!(!ranges.is_empty() && data < (4 << 20), "{ranges:?}");
+    drop(vol);
+    let dst = tmp.join("ntfs-sparse-copy");
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_fsbridge"))
+        .env("FSBRIDGE_STATE_DIR", tmp.join("state-ntfs"))
+        .args([
+            "copy",
+            &format!("{}:/sparse", img.display()),
+            dst.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    for f in ["sparse.bin", "all_hole.bin"] {
+        let got = walkdir_find(&dst, f).unwrap_or_else(|| panic!("{f} not copied"));
+        let md = std::fs::metadata(&got).unwrap();
+        assert_eq!(
+            std::fs::read(&got).unwrap(),
+            std::fs::read(full.join("sparse").join(f)).unwrap(),
+            "{f}"
+        );
+        assert!(
+            md.blocks() * 512 < md.len() / 4,
+            "{f}: copy is not sparse ({} bytes allocated for {})",
+            md.blocks() * 512,
+            md.len()
+        );
+    }
+}
+
+fn walkdir_find(dir: &Path, name: &str) -> Option<std::path::PathBuf> {
+    for e in std::fs::read_dir(dir).ok()? {
+        let e = e.ok()?;
+        if e.file_name() == name {
+            return Some(e.path());
+        }
+        if e.file_type().ok()?.is_dir() {
+            if let Some(p) = walkdir_find(&e.path(), name) {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
