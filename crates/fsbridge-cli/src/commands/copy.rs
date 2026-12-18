@@ -348,7 +348,7 @@ fn run_transfer(
     verbose: bool,
 ) -> R {
     out.log("info", format!("planning {source} -> {destination}"));
-    let plan = build_plan(reader, src_path, writer, dest_root, opts, &resume.done)?;
+    let plan = build_plan(reader, src_path, writer, dest_root, opts, resume)?;
     if opts.dry_run && !out.json {
         for e in plan.entries() {
             let e = e?;
@@ -545,12 +545,22 @@ pub fn resume(id: &str, jobs: Option<usize>, out: &Out) -> R {
     let Some(open_opts) = super::journaled_open_options(h.fat_utc_offset_minutes, id, out) else {
         return Ok(exit::USAGE);
     };
+    if journal.torn_tail > 0 {
+        out.log(
+            "warn",
+            format!(
+                "journal of {id}: dropped a torn last record ({} bytes) left by an interrupted run",
+                journal.torn_tail
+            ),
+        );
+    }
     out.log(
         "info",
         format!(
-            "resuming {id}: {} entries already done, {} partial file(s)",
+            "resuming {id}: {} entries already done, {} partial file(s), {} to re-verify (interrupted while being put in place)",
             state.done.len(),
-            state.checkpoints.len()
+            state.checkpoints.len(),
+            state.pending.len()
         ),
     );
     let mut opts = h.options.clone();
@@ -578,24 +588,42 @@ pub fn resume(id: &str, jobs: Option<usize>, out: &Out) -> R {
 }
 
 pub fn verify(id: &str, out: &Out) -> R {
-    let (journal, records) = Journal::open(id)?;
-    let h = journal.header.clone();
+    // The journal is streamed by `verify_transfer`: only the header here.
+    let (h, _) = Journal::read_header(id)?;
     let Some(open_opts) = super::journaled_open_options(h.fat_utc_offset_minutes, id, out) else {
         return Ok(exit::USAGE);
     };
     let (reader, _, _) = open_location_with(&Location::parse(&h.source)?, &open_opts)?;
     let writer = NativeWriter::new(&h.writer_root)?;
-    let progress = Progress::default();
-    let res =
-        fsbridge_transfer::verify_transfer(reader.as_ref(), &writer, &journal, &records, &progress);
-    let bad: Vec<_> = res
-        .iter()
-        .filter(|o| o.status != fsbridge_transfer::OutcomeStatus::Ok)
-        .collect();
+    let progress = Arc::new(Progress::default());
+    install_ctrlc(progress.clone());
+    let res = fsbridge_transfer::verify_transfer(reader.as_ref(), &writer, &h, &progress)?;
+    if res.torn_tail > 0 {
+        out.log(
+            "warn",
+            format!(
+                "journal of {id}: ignored a torn last record ({} bytes) left by an interrupted run",
+                res.torn_tail
+            ),
+        );
+    }
+    let mut integrity = false;
     if out.json {
-        out.emit(&serde_json::json!({"id": id, "checked": res.len(), "failures": bad}));
+        out.emit(&serde_json::json!({
+            "id": id,
+            "checked": res.checked,
+            "ok": res.ok,
+            "not_verified": res.not_verified,
+            "cancelled": res.cancelled,
+            "failures": &res.failures,
+        }));
+        for b in res.failures.iter() {
+            integrity |= b?.status == fsbridge_transfer::OutcomeStatus::IntegrityFailed;
+        }
     } else {
-        for b in &bad {
+        for b in res.failures.iter() {
+            let b = b?;
+            integrity |= b.status == fsbridge_transfer::OutcomeStatus::IntegrityFailed;
             out.line(format!(
                 "{:?}: {} [{}] {}",
                 b.status,
@@ -605,21 +633,29 @@ pub fn verify(id: &str, out: &Out) -> R {
             ));
         }
         out.line(format!(
-            "verified {} entries: {} ok, {} failed",
-            res.len(),
-            res.len() - bad.len(),
-            bad.len()
+            "verified {} entries: {} ok, {} failed{}{}",
+            res.checked,
+            res.ok,
+            res.checked - res.ok,
+            if res.not_verified > 0 {
+                format!(
+                    "; {} started but never completed (not verified, run `fsbridge resume {id}`)",
+                    res.not_verified
+                )
+            } else {
+                String::new()
+            },
+            if res.cancelled { "; CANCELLED" } else { "" }
         ));
     }
-    Ok(if bad.is_empty() {
-        exit::OK
-    } else if bad
-        .iter()
-        .any(|b| b.status == fsbridge_transfer::OutcomeStatus::IntegrityFailed)
-    {
+    Ok(if integrity {
         exit::INTEGRITY
-    } else {
+    } else if res.cancelled {
+        exit::CANCELLED
+    } else if !res.failures.is_empty() {
         exit::PARTIAL
+    } else {
+        exit::OK
     })
 }
 
@@ -631,16 +667,20 @@ pub fn list(out: &Out) -> R {
             let id = e.file_name().to_string_lossy().into_owned();
             let mut status = None;
             let mut st = ResumeState::default();
-            let opened = Journal::open_with_each(&id, |r| {
+            // Read-only: listing never rewrites a journal.
+            let opened = Journal::read(&id, |r| {
                 if let fsbridge_transfer::JournalRecord::Finished { status: s } = &r {
                     status = Some(s.clone());
                 }
                 st.apply(r);
             });
-            if let Ok(j) = opened {
-                let done = st.done.len();
-                rows.push(serde_json::json!({"id": id, "created": j.header.created, "source": j.header.source,
-                    "destination": j.header.destination, "status": status.unwrap_or_else(|| "interrupted".into()), "entries_done": done}));
+            match opened {
+                Ok((h, _)) => {
+                    let done = st.done.len();
+                    rows.push(serde_json::json!({"id": id, "created": h.created, "source": h.source,
+                        "destination": h.destination, "status": status.unwrap_or_else(|| "interrupted".into()), "entries_done": done}));
+                }
+                Err(e) => out.log("warn", format!("transfer {id}: journal unreadable: {e}")),
             }
         }
     }

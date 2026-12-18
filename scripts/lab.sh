@@ -27,6 +27,8 @@ if [ $QUICK = 0 ]; then
     cargo test -q --release -p fsbridge-btrfs --test lab_btrfs -- --ignored
     cargo test -q --release -p fsbridge-xfs --test lab_xfs -- --ignored
     cargo test -q --release -p fsbridge-hfsplus -- --include-ignored --skip fold_matches_reference_table
+    step "crash-resume: SIGKILLed copies resumed, checked with rsync --checksum / diff -r (Docker)"
+    cargo test -q -p fsbridge-cli --test crash_resume -- --ignored
     step "APFS against libfsapfs (macOS-written dfvfs image, Docker + network)"
     scripts/fetch-apfs-fixtures.sh --oracle >/dev/null
     FSBRIDGE_REQUIRE_FIXTURES=1 cargo test -q --release -p fsbridge-apfs -- --include-ignored

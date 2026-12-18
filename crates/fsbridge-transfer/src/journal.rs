@@ -53,6 +53,16 @@ pub struct TransferHeader {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum JournalRecord {
+    /// Written (and handed to the OS, or flushed to stable storage at
+    /// `strict`) *before* an entry is put in place under its final name.
+    /// A `started` record without a later `done` / `failed` marks an entry
+    /// that an interrupted run may have placed: `resume` re-verifies it
+    /// against the source instead of refusing it as a collision or
+    /// trusting it.
+    Started {
+        dest: String,
+        key: String,
+    },
     /// `key` is the hex of the destination path bytes (lossless); `dest` is for humans.
     Done {
         dest: String,
@@ -81,7 +91,10 @@ pub enum JournalRecord {
 pub struct Journal {
     pub dir: PathBuf,
     pub header: TransferHeader,
-    file: Mutex<std::io::BufWriter<std::fs::File>>,
+    /// Bytes of a torn last record dropped when the journal was reopened
+    /// (the process that wrote it was killed in the middle of an append).
+    pub torn_tail: u64,
+    file: Mutex<std::fs::File>,
 }
 
 pub fn new_id() -> String {
@@ -111,9 +124,90 @@ pub fn new_id() -> String {
     )
 }
 
+fn journal_dir(id: &str) -> std::io::Result<PathBuf> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid transfer id",
+        ));
+    }
+    Ok(state_dir().join("transfers").join(id))
+}
+
+/// Read `journal.jsonl`, handing every record to `each` in order.
+///
+/// Crash tolerance: a record is one line, appended with a single write. A
+/// process killed in the middle of an append can leave a *torn* tail: an
+/// unterminated last line, or (after a power loss) unparsable garbage at the
+/// end. The tail made only of such lines is not part of the journal; its
+/// length is returned so the caller can cut it off before appending again.
+/// An unparsable line *followed by a valid record* is real corruption and is
+/// an error: skipping it could drop a `failed` record and make a failed file
+/// look complete.
+fn scan_records(
+    path: &std::path::Path,
+    mut each: impl FnMut(JournalRecord),
+) -> std::io::Result<ScanEnd> {
+    let f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ScanEnd {
+                good_len: 0,
+                len: 0,
+            })
+        }
+        Err(e) => return Err(e),
+    };
+    let mut rd = std::io::BufReader::with_capacity(1 << 20, f);
+    let mut line = Vec::new();
+    let (mut pos, mut good_len) = (0u64, 0u64);
+    // First unparsable line not yet followed by a valid record.
+    let mut bad_line: Option<u64> = None;
+    let mut lineno = 0u64;
+    loop {
+        line.clear();
+        let n = rd.read_until(b'\n', &mut line)?;
+        if n == 0 {
+            break;
+        }
+        lineno += 1;
+        pos += n as u64;
+        if line.last() != Some(&b'\n') {
+            // Unterminated last line: torn append.
+            break;
+        }
+        match serde_json::from_slice::<JournalRecord>(&line[..line.len() - 1]) {
+            Ok(r) => {
+                if let Some(l) = bad_line {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!(
+                            "{}: line {l} is corrupt and followed by valid records; refusing to guess (the journal was modified or damaged)",
+                            path.display()
+                        ),
+                    ));
+                }
+                each(r);
+                good_len = pos;
+            }
+            Err(_) => {
+                bad_line.get_or_insert(lineno);
+            }
+        }
+    }
+    Ok(ScanEnd { good_len, len: pos })
+}
+
+struct ScanEnd {
+    /// Length of the valid prefix (complete, parsable records).
+    good_len: u64,
+    /// Length of the file as read.
+    len: u64,
+}
+
 impl Journal {
     pub fn create(header: TransferHeader) -> std::io::Result<Self> {
-        let dir = state_dir().join("transfers").join(&header.id);
+        let dir = journal_dir(&header.id)?;
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("header.json"), serde_json::to_vec_pretty(&header)?)?;
         let f = std::fs::OpenOptions::new()
@@ -123,7 +217,8 @@ impl Journal {
         Ok(Self {
             dir,
             header,
-            file: Mutex::new(std::io::BufWriter::new(f)),
+            torn_tail: 0,
+            file: Mutex::new(f),
         })
     }
 
@@ -142,54 +237,84 @@ impl Journal {
         Ok((j, st))
     }
 
-    /// Open a journal, handing every record to `each` in order.
-    pub fn open_with_each(id: &str, mut each: impl FnMut(JournalRecord)) -> std::io::Result<Self> {
-        if id.contains('/') || id.contains('\\') || id.contains("..") {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "invalid transfer id",
-            ));
-        }
-        let dir = state_dir().join("transfers").join(id);
+    /// Open a journal for appending, handing every record to `each` in
+    /// order. A torn tail (see [`scan_records`]) is cut off first, so that
+    /// new records never get glued to a partial line.
+    pub fn open_with_each(id: &str, each: impl FnMut(JournalRecord)) -> std::io::Result<Self> {
+        let dir = journal_dir(id)?;
         let header: TransferHeader =
             serde_json::from_slice(&std::fs::read(dir.join("header.json"))?)?;
-        if let Ok(f) = std::fs::File::open(dir.join("journal.jsonl")) {
-            for line in std::io::BufReader::new(f).lines() {
-                let line = line?;
-                // A torn last line (crash mid-write) is ignored.
-                if let Ok(r) = serde_json::from_str(&line) {
-                    each(r);
-                }
-            }
-        }
+        let path = dir.join("journal.jsonl");
+        let end = scan_records(&path, each)?;
         let f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(dir.join("journal.jsonl"))?;
+            .open(&path)?;
+        if end.len > end.good_len {
+            f.set_len(end.good_len)?;
+            f.sync_data()?;
+        }
         Ok(Self {
             dir,
             header,
-            file: Mutex::new(std::io::BufWriter::new(f)),
+            torn_tail: end.len - end.good_len,
+            file: Mutex::new(f),
         })
     }
 
-    pub fn record(&self, r: &JournalRecord) {
-        let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = serde_json::to_writer(&mut *f, r);
-        let _ = f.write_all(b"\n");
-        if matches!(
-            r,
-            JournalRecord::Checkpoint { .. } | JournalRecord::Finished { .. }
-        ) {
-            let _ = f.flush();
-            let _ = f.get_ref().sync_data();
-        }
+    /// Header of a journal, without reading its records.
+    pub fn read_header(id: &str) -> std::io::Result<(TransferHeader, PathBuf)> {
+        let dir = journal_dir(id)?;
+        let header = serde_json::from_slice(&std::fs::read(dir.join("header.json"))?)?;
+        Ok((header, dir))
     }
 
-    pub fn flush(&self) {
+    /// Read a journal without opening it for writing (`verify`, `list`).
+    /// Returns the header and the length of a torn tail, which is ignored.
+    pub fn read(
+        id: &str,
+        each: impl FnMut(JournalRecord),
+    ) -> std::io::Result<(TransferHeader, u64)> {
+        let dir = journal_dir(id)?;
+        let header: TransferHeader =
+            serde_json::from_slice(&std::fs::read(dir.join("header.json"))?)?;
+        let end = scan_records(&dir.join("journal.jsonl"), each)?;
+        Ok((header, end.len - end.good_len))
+    }
+
+    /// Append one record. Each record is a single `write` of one complete
+    /// line, so a killed process leaves at most one torn line, at the end.
+    /// Records that commit an outcome are handed to the OS before returning
+    /// (they survive the death of the process); `checkpoint` and `finished`
+    /// records are also flushed to stable storage.
+    pub fn record(&self, r: &JournalRecord) -> std::io::Result<()> {
+        let durable = matches!(
+            r,
+            JournalRecord::Checkpoint { .. } | JournalRecord::Finished { .. }
+        );
+        self.append(r, durable)
+    }
+
+    /// Append one record and flush it to stable storage before returning.
+    pub fn record_durable(&self, r: &JournalRecord) -> std::io::Result<()> {
+        self.append(r, true)
+    }
+
+    fn append(&self, r: &JournalRecord, durable: bool) -> std::io::Result<()> {
+        let mut line = serde_json::to_vec(r)?;
+        line.push(b'\n');
         let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = f.flush();
-        let _ = f.get_ref().sync_data();
+        f.write_all(&line)?;
+        if durable {
+            f.sync_data()?;
+        }
+        Ok(())
+    }
+
+    /// Flush everything to stable storage.
+    pub fn flush(&self) -> std::io::Result<()> {
+        let f = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        f.sync_data()
     }
 
     pub fn write_report(&self, report: &crate::TransferReport) -> std::io::Result<PathBuf> {
@@ -221,6 +346,10 @@ pub struct ResumeState {
     pub done: DoneSet,
     /// Partial files: key -> durable offset (large files in progress only).
     pub checkpoints: HashMap<String, u64>,
+    /// Entries started but neither completed nor failed (the run that
+    /// started them was interrupted): they may exist at the destination and
+    /// must be verified before being accepted.
+    pub pending: DoneSet,
 }
 
 impl ResumeState {
@@ -235,16 +364,23 @@ impl ResumeState {
     /// Fold one journal record into the state.
     pub fn apply(&mut self, r: JournalRecord) {
         match r {
+            JournalRecord::Started { key, .. } => {
+                // A new placement supersedes an earlier completion.
+                self.done.remove(&key);
+                self.pending.insert(&key, 0, None);
+            }
             JournalRecord::Done {
                 key, size, hash, ..
             } => {
                 self.checkpoints.remove(&key);
+                self.pending.remove(&key);
                 self.done.insert(&key, size, hash.as_deref());
             }
             JournalRecord::Checkpoint { key, offset, .. } => {
                 self.checkpoints.insert(key, offset);
             }
             JournalRecord::Failed { key, .. } => {
+                self.pending.remove(&key);
                 self.done.remove(&key);
             }
             JournalRecord::Finished { .. } => {}
@@ -265,6 +401,17 @@ impl DoneLookup for std::collections::HashSet<String> {
     }
     fn contains_path(&self, p: &fsbridge_core::VPath) -> bool {
         !self.is_empty() && self.contains(&key(p))
+    }
+}
+
+/// Completed *or* possibly placed (pending) destinations: both may exist at
+/// the destination because of this transfer, so neither is a collision.
+impl DoneLookup for ResumeState {
+    fn is_empty(&self) -> bool {
+        self.done.is_empty() && self.pending.is_empty()
+    }
+    fn contains_path(&self, p: &fsbridge_core::VPath) -> bool {
+        self.done.contains_path(p) || self.pending.contains_path(p)
     }
 }
 
@@ -314,7 +461,7 @@ fn is_lower_hex(s: &str) -> bool {
 
 /// Encoding of a string that is usually lowercase hex: tag 1 + the decoded
 /// bytes, else tag 0 + the string itself (lossless both ways).
-fn enc_hexish(s: &str, out: &mut Vec<u8>) {
+pub(crate) fn enc_hexish(s: &str, out: &mut Vec<u8>) {
     match fsbridge_metadata::sidecar::unhex(s).filter(|_| is_lower_hex(s)) {
         Some(raw) => {
             out.push(1);
@@ -327,7 +474,7 @@ fn enc_hexish(s: &str, out: &mut Vec<u8>) {
     }
 }
 
-fn dec_hexish(b: &[u8]) -> String {
+pub(crate) fn dec_hexish(b: &[u8]) -> String {
     match b.split_first() {
         Some((1, raw)) => fsbridge_metadata::sidecar::hex(raw),
         Some((_, s)) => String::from_utf8_lossy(s).into_owned(),

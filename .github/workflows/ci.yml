@@ -54,7 +54,8 @@ jobs:
   lab-backends:
     # NTFS features, Btrfs, XFS, HFS+, APFS (incl. decmpfs) against independent oracles
     # (ntfs-3g/ntfsinfo, btrfs restore, xfs_db/getfattr, hfsfuse/TSK,
-    # libfsapfs) in throw-away Alpine containers.
+    # libfsapfs), and SIGKILLed copies resumed (rsync --checksum, diff -r),
+    # in throw-away Alpine containers.
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -65,6 +66,7 @@ jobs:
           - "-p fsbridge-xfs --test lab_xfs -- --ignored"
           - "-p fsbridge-hfsplus -- --include-ignored --skip fold_matches_reference_table"
           - "-p fsbridge-apfs -- --include-ignored"
+          - "-p fsbridge-cli --test crash_resume -- --ignored"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

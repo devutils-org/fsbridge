@@ -33,8 +33,10 @@ pub mod progress;
 mod rate;
 pub mod report;
 mod store;
+mod verify;
 
-pub use exec::{execute, verify_transfer, Labels};
+pub use exec::{execute, Labels};
+pub use verify::{verify_transfer, VerifyFailures, VerifySummary};
 
 /// Convenience constructor for [`Labels`].
 pub fn exec_labels(
