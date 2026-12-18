@@ -102,6 +102,8 @@ pub struct Superblock {
     pub root_level: u8,
     pub chunk_root_level: u8,
     pub devid: u64,
+    /// This device's uuid (`dev_item.uuid`).
+    pub dev_uuid: [u8; 16],
     pub label: String,
 }
 
@@ -152,6 +154,7 @@ impl Superblock {
             root_level: u8_at(b, 0xC6)?,
             chunk_root_level: u8_at(b, 0xC7)?,
             devid: u64_at(b, 0xC9)?,
+            dev_uuid: uuid16(b, 0xC9 + 66)?,
             label: {
                 let l = bytes_at(b, 0x12B, 256)?;
                 let end = l.iter().position(|&c| c == 0).unwrap_or(l.len());

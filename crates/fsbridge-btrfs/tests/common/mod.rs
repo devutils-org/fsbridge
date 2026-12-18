@@ -1,6 +1,8 @@
 //! Shared helpers for the btrfs tests.
 #![allow(dead_code)]
 
+pub mod multidev;
+
 use fsbridge_core::{FileType, FilesystemReader, NodeId, ReaderExt, VPath};
 use fsbridge_testkit::manifest::{path_key, Entry, Manifest};
 use std::collections::{BTreeMap, HashMap};

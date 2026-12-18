@@ -11,6 +11,11 @@ pub const DIR_INDEX: u8 = 96;
 pub const EXTENT_DATA: u8 = 108;
 pub const EXTENT_CSUM: u8 = 128;
 pub const ROOT_ITEM: u8 = 132;
+pub const INODE_REF: u8 = 12;
+pub const ROOT_BACKREF: u8 = 144;
+pub const DEV_ITEM: u8 = 216;
+
+pub const DEV_ITEMS_OBJECTID: u64 = 1;
 
 pub const FS_TREE_OBJECTID: u64 = 5;
 pub const ROOT_TREE_OBJECTID: u64 = 1;
@@ -80,6 +85,10 @@ pub struct RootItem {
     pub bytenr: u64,
     pub flags: u64,
     pub level: u8,
+    /// Subvolume uuid and the uuid of the subvolume it is a snapshot of
+    /// (only when the extended root item is current: `generation_v2`).
+    pub uuid: Option<[u8; 16]>,
+    pub parent_uuid: Option<[u8; 16]>,
 }
 
 pub const ROOT_SUBVOL_RDONLY: u64 = 1;
@@ -89,14 +98,25 @@ impl RootItem {
         if b.len() < 239 {
             return Err(FsError::corrupt("btrfs: short root item"));
         }
-        let r = Self {
+        let mut r = Self {
             generation: u64_at(b, 160)?,
             refs: u32_at(b, 216)?,
             root_dirid: u64_at(b, 168)?,
             bytenr: u64_at(b, 176)?,
             flags: u64_at(b, 208)?,
             level: u8_at(b, 238)?,
+            uuid: None,
+            parent_uuid: None,
         };
+        if b.len() >= 279 && u64_at(b, 239)? == r.generation {
+            let u = |o: usize| -> Result<Option<[u8; 16]>> {
+                let mut x = [0u8; 16];
+                x.copy_from_slice(bytes_at(b, o, 16)?);
+                Ok((x != [0u8; 16]).then_some(x))
+            };
+            r.uuid = u(247)?;
+            r.parent_uuid = u(263)?;
+        }
         if r.level >= crate::tree::MAX_LEVEL {
             return Err(FsError::corrupt("btrfs: root item level >= 8"));
         }
@@ -185,4 +205,28 @@ impl FileExtentItem {
         }
         Ok(e)
     }
+}
+
+/// ROOT_BACKREF (key: child id, ROOT_BACKREF, parent id): directory of the
+/// parent subvolume holding the child, and its name.
+#[derive(Debug, Clone)]
+pub struct RootRef {
+    pub dirid: u64,
+    pub name: Vec<u8>,
+}
+
+impl RootRef {
+    pub fn parse(b: &[u8]) -> Result<Self> {
+        let n = usize::from(u16_at(b, 16)?);
+        Ok(Self {
+            dirid: u64_at(b, 0)?,
+            name: bytes_at(b, 18, n)?.to_vec(),
+        })
+    }
+}
+
+/// First name of an INODE_REF item (key: inode, INODE_REF, parent dir).
+pub fn inode_ref_name(b: &[u8]) -> Result<Vec<u8>> {
+    let n = usize::from(u16_at(b, 8)?);
+    Ok(bytes_at(b, 10, n)?.to_vec())
 }

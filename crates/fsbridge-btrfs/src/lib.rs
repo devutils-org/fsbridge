@@ -7,21 +7,25 @@
 //! generation and owner its parent expects) and on file data of inodes
 //! without NODATASUM (a sector missing from the checksum tree is an error,
 //! as in the kernel);
-//! sys_chunk_array + chunk tree logical→physical mapping for SINGLE and DUP
-//! (and single-device mirrored) profiles with fallback to the second copy of
-//! a DUP block on checksum failure; root tree, subvolumes and snapshots
+//! multi-device volumes (members matched by fsid and devid, given in any
+//! order; stale members left out) with SINGLE, DUP, RAID1, RAID1C3,
+//! RAID1C4, RAID0 and RAID10 chunks: a block failing its checksum (or on a
+//! missing device) is read from the other copies, sector by sector for
+//! file data; a missing member is tolerated only while every chunk keeps a
+//! complete copy; root tree, subvolumes and snapshots
 //! (exposed as directories, as the kernel does), the default subvolume as
-//! the volume root (subvolumes being deleted, refs == 0, are hidden as the
-//! kernel does); INODE_ITEM, DIR_INDEX (listing), DIR_ITEM (hashed
+//! the volume root, or any subvolume chosen by id or path (subvolumes being
+//! deleted, refs == 0, are hidden as the kernel does); INODE_ITEM,
+//! DIR_INDEX (listing), DIR_ITEM (hashed
 //! lookup), XATTR_ITEM, EXTENT_DATA (inline, regular, prealloc read as
 //! zeros, explicit holes and NO_HOLES implicit holes), zlib/LZO/zstd
 //! compressed extents (inline and regular), symlinks, hard links,
 //! nanosecond timestamps and birth time (otime).
 //!
-//! Refused with `Unsupported`: multi-device volumes and striped/parity
-//! chunk profiles (RAID0/10/5/6), extent-tree-v2, raid-stripe-tree, zoned
-//! and unknown incompat features, metadump images, extents flagged as
-//! encrypted or using another encoding. The tree log is never replayed.
+//! Refused with `Unsupported`: reading from RAID5/RAID6 chunks,
+//! extent-tree-v2, raid-stripe-tree, zoned and unknown incompat features,
+//! metadump images, extents flagged as encrypted or using another encoding.
+//! The tree log is never replayed.
 
 #![forbid(unsafe_code)]
 
@@ -43,9 +47,9 @@ use fsbridge_core::{
 };
 use items::*;
 use sb::{incompat, Superblock};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
-use tree::{Key, Lru, Meta, TreeRoot};
+use tree::{Key, Lru, Member, Meta, TreeRoot};
 
 pub use csum::CsumType;
 
@@ -56,10 +60,15 @@ pub struct BtrfsOptions {
     /// Verify file data against the checksum tree (inodes without
     /// NODATASUM; a missing checksum is reported as corruption).
     pub verify_data_checksums: bool,
-    /// Subvolume to expose as the root (`None` = the default subvolume, as
-    /// a plain `mount` would show; `Some(5)` = the top-level tree).
+    /// Subvolume to expose as the root, by id (`None` = the default
+    /// subvolume, as a plain `mount` would show; `Some(5)` = the top-level
+    /// tree). Exclusive with `subvolume_path`.
     pub subvolume: Option<u64>,
-    /// Device cache size in 4 KiB pages.
+    /// Subvolume to expose as the root, by its path from the top-level
+    /// tree as `btrfs subvolume list` prints it (`snaps/daily`; `/` or ``
+    /// = the top level). Exclusive with `subvolume`.
+    pub subvolume_path: Option<String>,
+    /// Device cache size in 4 KiB pages (per member device).
     pub cache_pages: usize,
 }
 
@@ -69,6 +78,7 @@ impl Default for BtrfsOptions {
             verify_checksums: true,
             verify_data_checksums: true,
             subvolume: None,
+            subvolume_path: None,
             cache_pages: 4096,
         }
     }
@@ -80,16 +90,59 @@ pub struct Subvolume {
     pub id: u64,
     pub root_dirid: u64,
     pub read_only: bool,
+    pub generation: u64,
     root: TreeRoot,
+    uuid: Option<[u8; 16]>,
+    parent_uuid: Option<[u8; 16]>,
+    /// ROOT_BACKREF: parent subvolume id, directory in it, name.
+    backref: Option<(u64, u64, Vec<u8>)>,
+}
+
+/// A subvolume as listed for the user (`btrfs subvolume list` columns).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubvolumeInfo {
+    pub id: u64,
+    /// Subvolume containing it (`None` for the top level 5, or an orphan).
+    pub parent_id: Option<u64>,
+    /// Path from the top level, `/`-separated (empty for the top level;
+    /// `None` if it is not reachable: no back reference).
+    pub path: Option<Vec<u8>>,
+    pub generation: u64,
+    pub read_only: bool,
+    pub uuid: Option<String>,
+    /// Uuid of the subvolume this one is a snapshot of.
+    pub parent_uuid: Option<String>,
+    /// The default subvolume (what a plain mount shows).
+    pub is_default: bool,
+    /// The subvolume exposed as the reader's root.
+    pub is_root: bool,
+}
+
+/// A member device of the volume as found at open time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub devid: u64,
+    pub uuid: String,
+    /// Description of the device providing it (`None` = missing).
+    pub source: Option<String>,
 }
 
 /// NodeId layout: subvolume index in the top 16 bits, inode number below.
 const INO_BITS: u32 = 48;
 const INO_MASK: u64 = (1 << INO_BITS) - 1;
+/// Marks the empty placeholder directory the kernel shows (inode 2,
+/// `BTRFS_EMPTY_SUBVOL_DIR_OBJECTID`) where a snapshot holds the entry of a
+/// subvolume nested in its source: snapshots are not recursive. The low
+/// bits keep the inode number of the directory holding the entry.
+const PLACEHOLDER: u64 = 1 << (INO_BITS - 1);
 const MAX_SUBVOLS: usize = 0xFFFF;
 const MAX_SYMLINK: u64 = 4096;
 /// Bytes read and verified per step for uncompressed data.
 const READ_STEP: u64 = 1 << 20;
+/// Upper bound on member devices accepted for one volume.
+const MAX_DEVICES: usize = 256;
+/// Upper bound on path components walked to name a subvolume.
+const MAX_PATH_DEPTH: usize = 4096;
 
 #[derive(Debug, Clone)]
 enum ExtKind {
@@ -120,8 +173,10 @@ pub struct BtrfsFs {
     opts: BtrfsOptions,
     subvols: Vec<Subvolume>,
     by_id: HashMap<u64, usize>,
+    default_id: u64,
     root_node: NodeId,
     csum_root: Option<TreeRoot>,
+    devices: Vec<DeviceInfo>,
     warnings: Vec<String>,
     extents: Mutex<Lru<NodeId, Arc<Vec<Ext>>>>,
     decomp: Mutex<Lru<DecompKey, Arc<Vec<u8>>>>,
@@ -130,7 +185,7 @@ pub struct BtrfsFs {
 impl std::fmt::Debug for BtrfsFs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BtrfsFs")
-            .field("dev", &self.meta.dev.describe())
+            .field("devices", &self.devices)
             .finish()
     }
 }
@@ -139,19 +194,145 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Superblocks of the given devices, checked to form one volume: same fsid,
+/// distinct devids, the newest generation wins (older members are stale:
+/// left out, with a warning, so stale data is never mixed in).
+fn assemble(
+    devs: Vec<DeviceRef>,
+    verify: bool,
+    warnings: &mut Vec<String>,
+) -> Result<(Superblock, BTreeMap<u64, Member>, Vec<(u64, String)>)> {
+    if devs.is_empty() {
+        return Err(FsError::InvalidPath("btrfs: no device given".into()));
+    }
+    if devs.len() > MAX_DEVICES {
+        return Err(FsError::Unsupported(format!(
+            "btrfs: more than {MAX_DEVICES} devices"
+        )));
+    }
+    let mut found: Vec<(Superblock, DeviceRef)> = Vec::new();
+    for d in devs {
+        let sb = read_superblock(&d, verify, warnings)
+            .map_err(|e| prefix_err(e, &format!("{}: ", d.describe())))?;
+        found.push((sb, d));
+    }
+    let best = found
+        .iter()
+        .enumerate()
+        .max_by_key(|(i, (sb, _))| (sb.generation, std::cmp::Reverse(*i)))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let main = found[best].0.clone();
+    let mut members: BTreeMap<u64, Member> = BTreeMap::new();
+    let mut sources: Vec<(u64, String)> = Vec::new();
+    for (sb, d) in found {
+        if sb.fsid != main.fsid {
+            return Err(FsError::InvalidPath(format!(
+                "btrfs: {} belongs to another filesystem (fsid {}, expected {})",
+                d.describe(),
+                sb::fmt_uuid(&sb.fsid),
+                sb::fmt_uuid(&main.fsid)
+            )));
+        }
+        if let Some((_, other)) = sources.iter().find(|(id, _)| *id == sb.devid) {
+            return Err(FsError::InvalidPath(format!(
+                "btrfs: devid {} given twice ({other} and {})",
+                sb.devid,
+                d.describe()
+            )));
+        }
+        sources.push((sb.devid, d.describe()));
+        if sb.generation != main.generation {
+            warnings.push(format!(
+                "device {} (devid {}) is stale (generation {}, volume at {}): not used",
+                d.describe(),
+                sb.devid,
+                sb.generation,
+                main.generation
+            ));
+            continue;
+        }
+        members.insert(
+            sb.devid,
+            Member {
+                dev: d,
+                uuid: sb.dev_uuid,
+            },
+        );
+    }
+    Ok((main, members, sources))
+}
+
+/// One error for a block whose every copy failed: the single error as is,
+/// or (several copies) every copy's reason, as `Corrupt` if any copy was
+/// damaged, else `NotFound` if a device was missing.
+pub(crate) fn all_copies_failed(logical: u64, mut errs: Vec<FsError>) -> FsError {
+    match errs.len() {
+        0 => FsError::corrupt(format!("btrfs: logical {logical} is unreadable")),
+        1 => errs.remove(0),
+        _ => {
+            let many = &errs;
+            let list: Vec<String> = many
+                .iter()
+                .enumerate()
+                .map(|(i, e)| format!("copy {}: {e}", i + 1))
+                .collect();
+            let msg = format!(
+                "btrfs: logical {logical}: all {} copies failed ({})",
+                many.len(),
+                list.join("; ")
+            );
+            if many.iter().any(|e| matches!(e, FsError::Corrupt(_))) {
+                FsError::Corrupt(msg)
+            } else if many.iter().all(|e| matches!(e, FsError::NotFound(_))) {
+                FsError::NotFound(msg)
+            } else {
+                FsError::Corrupt(msg)
+            }
+        }
+    }
+}
+
+fn prefix_err(e: FsError, p: &str) -> FsError {
+    match e {
+        FsError::Corrupt(m) => FsError::Corrupt(format!("{p}{m}")),
+        FsError::Unsupported(m) => FsError::Unsupported(format!("{p}{m}")),
+        FsError::NotFound(m) => FsError::NotFound(format!("{p}{m}")),
+        e => e,
+    }
+}
+
 impl BtrfsFs {
     pub fn open(dev: DeviceRef) -> Result<Self> {
         Self::open_with(dev, BtrfsOptions::default())
     }
 
     pub fn open_with(dev: DeviceRef, opts: BtrfsOptions) -> Result<Self> {
-        let dev: DeviceRef = if opts.cache_pages > 0 {
-            Arc::new(CachedDevice::new(dev, 4096, opts.cache_pages))
-        } else {
-            dev
-        };
+        Self::open_devices(vec![dev], opts)
+    }
+
+    /// Open a volume from its member devices (any order). Devices are
+    /// matched by fsid and devid; a missing member is tolerated only if
+    /// every chunk keeps a complete copy without it (RAID1/RAID10/DUP), and
+    /// is reported in the warnings.
+    pub fn open_devices(devs: Vec<DeviceRef>, opts: BtrfsOptions) -> Result<Self> {
+        if opts.subvolume.is_some() && opts.subvolume_path.is_some() {
+            return Err(FsError::InvalidPath(
+                "btrfs: select a subvolume by id or by path, not both".into(),
+            ));
+        }
+        let devs: Vec<DeviceRef> = devs
+            .into_iter()
+            .map(|dev| -> DeviceRef {
+                if opts.cache_pages > 0 {
+                    Arc::new(CachedDevice::new(dev, 4096, opts.cache_pages))
+                } else {
+                    dev
+                }
+            })
+            .collect();
         let mut warnings = Vec::new();
-        let sb = read_superblock(&dev, opts.verify_checksums, &mut warnings)?;
+        let (sb, members, sources) = assemble(devs, opts.verify_checksums, &mut warnings)?;
         let unknown = sb.incompat & !incompat::SUPPORTED;
         if unknown != 0 {
             let names: Vec<&str> = incompat::NAMES
@@ -168,9 +349,9 @@ impl BtrfsFs {
                 }
             )));
         }
-        if sb.num_devices != 1 {
-            return Err(FsError::Unsupported(format!(
-                "btrfs: volume spans {} devices; multi-device volumes are not supported",
+        if sb.num_devices == 0 || sb.num_devices > MAX_DEVICES as u64 {
+            return Err(FsError::corrupt(format!(
+                "btrfs: superblock claims {} devices",
                 sb.num_devices
             )));
         }
@@ -193,10 +374,10 @@ impl BtrfsFs {
                     .into(),
             );
         }
-        let sys = ChunkMap::from_sys_array(&sb.sys_chunk_array, sb.devid)?;
+        let sys = ChunkMap::from_sys_array(&sb.sys_chunk_array)?;
         let node_cache = (64usize << 20) / sb.nodesize as usize;
         let mut meta = Meta::new(
-            dev,
+            members,
             sys,
             sb.nodesize,
             sb.csum_type,
@@ -204,7 +385,11 @@ impl BtrfsFs {
             opts.verify_checksums,
             node_cache,
         );
-        // Full chunk map from the chunk tree.
+        // The system chunks must be readable to load the chunk tree.
+        for c in meta.chunks.iter() {
+            check_readable(&sb, c, &meta)?;
+        }
+        // Full chunk map and device list from the chunk tree.
         let chunk_root = TreeRoot {
             bytenr: sb.chunk_root,
             level: sb.chunk_root_level,
@@ -212,16 +397,25 @@ impl BtrfsFs {
             owner: CHUNK_TREE_OBJECTID,
         };
         let mut full = meta.chunks.clone();
+        let mut dev_items: BTreeMap<u64, [u8; 16]> = BTreeMap::new();
         for (k, d) in meta.range(
             chunk_root,
             Key::new(0, 0, 0),
             Key::new(u64::MAX, u8::MAX, u64::MAX),
         )? {
             if k.ty == CHUNK_ITEM_KEY {
-                full.insert(chunk::Chunk::parse(&k, &d, sb.devid)?.0)?;
+                full.insert(chunk::Chunk::parse(&k, &d)?.0)?;
+            } else if k.ty == DEV_ITEM && k.objectid == DEV_ITEMS_OBJECTID {
+                let mut u = [0u8; 16];
+                u.copy_from_slice(raw::bytes_at(&d, 66, 16)?);
+                if dev_items.len() >= MAX_DEVICES {
+                    return Err(FsError::corrupt("btrfs: too many device items"));
+                }
+                dev_items.insert(raw::u64_at(&d, 0)?, u);
             }
         }
         meta.chunks = full;
+        let devices = check_devices(&sb, &mut meta, &dev_items, &sources, &mut warnings)?;
         let root_tree = TreeRoot {
             bytenr: sb.root,
             level: sb.root_level,
@@ -231,13 +425,21 @@ impl BtrfsFs {
         // Subvolumes: the top-level tree (5) and ids >= 256 (kernel
         // `is_fstree`). Several ROOT_ITEMs for one id: the last (highest
         // offset) wins.
-        let mut latest: std::collections::BTreeMap<u64, RootItem> = Default::default();
+        let mut latest: BTreeMap<u64, RootItem> = Default::default();
+        let mut backrefs: HashMap<u64, (u64, u64, Vec<u8>)> = HashMap::new();
         let mut csum_root = None;
         for (k, d) in meta.range(
             root_tree,
             Key::new(FS_TREE_OBJECTID, ROOT_ITEM, 0),
             Key::new(LAST_FREE_OBJECTID, ROOT_ITEM, u64::MAX),
         )? {
+            if k.ty == ROOT_BACKREF && tree::is_fstree(k.objectid) {
+                let r = RootRef::parse(&d)?;
+                backrefs
+                    .entry(k.objectid)
+                    .or_insert((k.offset, r.dirid, r.name));
+                continue;
+            }
             if k.ty != ROOT_ITEM {
                 continue;
             }
@@ -266,7 +468,7 @@ impl BtrfsFs {
                 // reused. The kernel refuses it (btrfs_get_root_ref).
                 continue;
             }
-            if r.root_dirid > INO_MASK {
+            if r.root_dirid >= PLACEHOLDER {
                 return Err(FsError::corrupt(
                     "btrfs: subvolume root directory id too large",
                 ));
@@ -281,60 +483,173 @@ impl BtrfsFs {
                 id,
                 root_dirid: r.root_dirid,
                 read_only: r.flags & ROOT_SUBVOL_RDONLY != 0,
+                generation: r.generation,
                 root: TreeRoot {
                     bytenr: r.bytenr,
                     level: r.level,
                     generation: r.generation,
                     owner: id,
                 },
+                uuid: r.uuid,
+                parent_uuid: r.parent_uuid,
+                backref: backrefs.remove(&id),
             });
         }
         // Default subvolume: DIR_ITEM "default" in the root tree directory.
-        let default_id = match opts.subvolume {
-            Some(id) => id,
-            None => {
-                let h = name_hash(b"default");
-                let mut id = FS_TREE_OBJECTID;
-                for (_, d) in meta.range(
-                    root_tree,
-                    Key::new(sb.root_dir_objectid, DIR_ITEM, h),
-                    Key::new(sb.root_dir_objectid, DIR_ITEM, h),
-                )? {
-                    for di in parse_dir_items(&d)? {
-                        if di.name == b"default" {
-                            id = di.location.objectid;
-                        }
-                    }
+        let h = name_hash(b"default");
+        let mut default_id = FS_TREE_OBJECTID;
+        for (_, d) in meta.range(
+            root_tree,
+            Key::new(sb.root_dir_objectid, DIR_ITEM, h),
+            Key::new(sb.root_dir_objectid, DIR_ITEM, h),
+        )? {
+            for di in parse_dir_items(&d)? {
+                if di.name == b"default" {
+                    default_id = di.location.objectid;
                 }
-                id
             }
-        };
-        let &idx = by_id.get(&default_id).ok_or_else(|| {
-            FsError::NotFound(format!(
-                "btrfs: subvolume {default_id} does not exist (or is being deleted)"
-            ))
-        })?;
-        if default_id != FS_TREE_OBJECTID && opts.subvolume.is_none() {
-            warnings.push(format!(
-                "default subvolume is {default_id}: it is exposed as the root (the top-level tree 5 is not reachable from it)"
-            ));
         }
-        let root_node = node_id(idx, subvols[idx].root_dirid)?;
         if csum_root.is_none() && opts.verify_data_checksums {
             warnings.push("no checksum tree: file data is not verified".into());
         }
-        Ok(Self {
+        let mut fs = Self {
             meta,
             sb,
             opts,
             subvols,
             by_id,
-            root_node,
+            default_id,
+            root_node: 0,
             csum_root,
+            devices,
             warnings,
             extents: Mutex::new(Lru::new(256)),
             decomp: Mutex::new(Lru::new(64)),
-        })
+        };
+        let root_id = match (&fs.opts.subvolume, &fs.opts.subvolume_path) {
+            (Some(id), _) => *id,
+            (None, Some(p)) => fs.subvolume_by_path(p)?,
+            (None, None) => default_id,
+        };
+        let &idx = fs.by_id.get(&root_id).ok_or_else(|| {
+            FsError::NotFound(format!(
+                "btrfs: subvolume {root_id} does not exist (or is being deleted)"
+            ))
+        })?;
+        let explicit = fs.opts.subvolume.is_some() || fs.opts.subvolume_path.is_some();
+        if root_id != FS_TREE_OBJECTID && !explicit {
+            fs.warnings.push(format!(
+                "default subvolume is {root_id}: it is exposed as the root (the top-level tree 5 is not reachable from it)"
+            ));
+        }
+        fs.root_node = node_id(idx, fs.subvols[idx].root_dirid)?;
+        Ok(fs)
+    }
+
+    /// Member devices (present and missing) as found at open time.
+    pub fn devices(&self) -> &[DeviceInfo] {
+        &self.devices
+    }
+
+    /// Id of the default subvolume (what a plain mount shows).
+    pub fn default_subvolume_id(&self) -> u64 {
+        self.default_id
+    }
+
+    /// Id of the subvolume exposed as the root.
+    pub fn root_subvolume_id(&self) -> u64 {
+        self.subvols[(self.root_node >> INO_BITS) as usize].id
+    }
+
+    /// Path of a subvolume from the top level (`None`: not reachable).
+    fn subvolume_path(&self, id: u64) -> Result<Option<Vec<u8>>> {
+        let mut parts: Vec<Vec<u8>> = Vec::new();
+        let mut cur = id;
+        let mut steps = 0usize;
+        while cur != FS_TREE_OBJECTID {
+            let Some(&i) = self.by_id.get(&cur) else {
+                return Ok(None);
+            };
+            let Some((parent, dirid, name)) = &self.subvols[i].backref else {
+                return Ok(None);
+            };
+            let Some(&pi) = self.by_id.get(parent) else {
+                return Ok(None);
+            };
+            let psv = &self.subvols[pi];
+            parts.push(name.clone());
+            // Directory path of `dirid` inside the parent subvolume.
+            let mut ino = *dirid;
+            while ino != psv.root_dirid {
+                steps += 1;
+                if steps > MAX_PATH_DEPTH {
+                    return Err(FsError::corrupt(
+                        "btrfs: subvolume path too deep or looping",
+                    ));
+                }
+                let refs = self.meta.range(
+                    psv.root,
+                    Key::new(ino, INODE_REF, 0),
+                    Key::new(ino, INODE_REF, u64::MAX),
+                )?;
+                let Some((k, d)) = refs.first() else {
+                    return Ok(None);
+                };
+                parts.push(inode_ref_name(d)?);
+                ino = k.offset;
+            }
+            steps += 1;
+            if steps > MAX_PATH_DEPTH {
+                return Err(FsError::corrupt(
+                    "btrfs: subvolume path too deep or looping",
+                ));
+            }
+            cur = *parent;
+        }
+        parts.reverse();
+        Ok(Some(parts.join(&b'/')))
+    }
+
+    fn subvolume_by_path(&self, path: &str) -> Result<u64> {
+        let want: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
+        if want.iter().any(|c| *c == "." || *c == "..") {
+            return Err(FsError::InvalidPath(format!(
+                "btrfs: subvolume path {path:?} must not contain . or .."
+            )));
+        }
+        let want = want.join("/");
+        if want.is_empty() {
+            return Ok(FS_TREE_OBJECTID);
+        }
+        for sv in &self.subvols {
+            if self.subvolume_path(sv.id)?.as_deref() == Some(want.as_bytes()) {
+                return Ok(sv.id);
+            }
+        }
+        Err(FsError::NotFound(format!(
+            "btrfs: no subvolume at path {path:?} (paths are relative to the top level, as `btrfs subvolume list` prints them)"
+        )))
+    }
+
+    /// Every subvolume and snapshot (top level 5 included), by id.
+    pub fn subvolume_list(&self) -> Result<Vec<SubvolumeInfo>> {
+        let root_id = self.root_subvolume_id();
+        self.subvols
+            .iter()
+            .map(|sv| {
+                Ok(SubvolumeInfo {
+                    id: sv.id,
+                    parent_id: sv.backref.as_ref().map(|b| b.0),
+                    path: self.subvolume_path(sv.id)?,
+                    generation: sv.generation,
+                    read_only: sv.read_only,
+                    uuid: sv.uuid.as_ref().map(sb::fmt_uuid),
+                    parent_uuid: sv.parent_uuid.as_ref().map(sb::fmt_uuid),
+                    is_default: sv.id == self.default_id,
+                    is_root: sv.id == root_id,
+                })
+            })
+            .collect()
     }
 
     pub fn superblock_generation(&self) -> u64 {
@@ -361,6 +676,26 @@ impl BtrfsFs {
 
     fn inode(&self, node: NodeId) -> Result<InodeItem> {
         let (_, sv, ino) = self.split(node)?;
+        if ino & PLACEHOLDER != 0 {
+            // Kernel `new_simple_dir`: 0755 directory, owner and atime of
+            // the directory holding it; the kernel stamps the other times
+            // with the current time, the parent's mtime is used here.
+            let p = self.inode(node & !PLACEHOLDER)?;
+            return Ok(InodeItem {
+                size: 0,
+                nbytes: 0,
+                nlink: 1,
+                uid: p.uid,
+                gid: p.gid,
+                mode: 0o040755,
+                rdev: 0,
+                flags: 0,
+                atime: p.atime,
+                ctime: p.mtime,
+                mtime: p.mtime,
+                otime: p.mtime,
+            });
+        }
         let k = Key::new(ino, INODE_ITEM, 0);
         let items = self.meta.range(sv.root, k, k)?;
         let (_, d) = items.first().ok_or_else(|| {
@@ -369,11 +704,22 @@ impl BtrfsFs {
         InodeItem::parse(d)
     }
 
-    fn entry_node(&self, idx: usize, di: &DirItem) -> Result<Option<NodeId>> {
+    fn entry_node(&self, idx: usize, dir: u64, di: &DirItem) -> Result<Option<NodeId>> {
         match di.location.ty {
             INODE_ITEM => node_id(idx, di.location.objectid).map(Some),
             ROOT_ITEM => match self.by_id.get(&di.location.objectid) {
-                Some(&i) => node_id(i, self.subvols[i].root_dirid).map(Some),
+                // A real mount point only if the subvolume's back reference
+                // names this directory and entry (kernel
+                // `fixup_tree_root_location`); otherwise (entry copied into a
+                // snapshot) an empty placeholder directory.
+                Some(&i) => match &self.subvols[i].backref {
+                    Some((parent, dirid, name))
+                        if *parent == self.subvols[idx].id && *dirid == dir && *name == di.name =>
+                    {
+                        node_id(i, self.subvols[i].root_dirid).map(Some)
+                    }
+                    _ => node_id(idx, dir).map(|n| Some(n | PLACEHOLDER)),
+                },
                 // Entry of a subvolume being deleted: not shown.
                 None => Ok(None),
             },
@@ -383,8 +729,8 @@ impl BtrfsFs {
         }
     }
 
-    fn to_entry(&self, idx: usize, di: DirItem) -> Result<Option<DirEntry>> {
-        let Some(node) = self.entry_node(idx, &di)? else {
+    fn to_entry(&self, idx: usize, dir: u64, di: DirItem) -> Result<Option<DirEntry>> {
+        let Some(node) = self.entry_node(idx, dir, &di)? else {
             return Ok(None);
         };
         let name = FsName::new(di.name)
@@ -596,47 +942,131 @@ impl BtrfsFs {
     }
 
     /// Read `buf.len()` bytes at logical `addr` (sector aligned when
-    /// `verify`), checking data checksums and falling back to other copies.
+    /// `verify`), checking data checksums. Sectors that fail (checksum
+    /// mismatch, I/O error, missing device) are read again from the other
+    /// copies, sector run by sector run, so two copies damaged in different
+    /// places still give the right data.
     fn read_data(&self, addr: u64, buf: &mut [u8], verify: bool) -> Result<()> {
-        let ss = u64::from(self.sb.sectorsize);
-        let sums = if verify {
-            Some(self.data_csums(addr, buf.len() as u64)?)
-        } else {
-            None
+        let copies = self.meta.copies(addr, buf.len() as u64)?;
+        if !verify {
+            match self.meta.read_mirror(addr, 0, buf) {
+                Ok(_) => return Ok(()),
+                Err(e @ FsError::Unsupported(_)) => return Err(e),
+                Err(_) => {}
+            }
+            // The first copy failed somewhere (I/O error, missing device;
+            // with RAID10 the copies of one range may sit on different
+            // members): 4 KiB pieces, which never cross a stripe, from the
+            // first copy that reads.
+            let mut done = 0usize;
+            let mut used_other = false;
+            while done < buf.len() {
+                let a = addr + done as u64;
+                let n = ((4096 - a % 4096) as usize).min(buf.len() - done);
+                let mut errs = Vec::new();
+                let mut ok = false;
+                for mirror in 0..copies {
+                    match self.meta.read_mirror(a, mirror, &mut buf[done..done + n]) {
+                        Ok(_) => {
+                            ok = true;
+                            used_other |= mirror > 0;
+                            break;
+                        }
+                        Err(e @ FsError::Unsupported(_)) => return Err(e),
+                        Err(e) => errs.push(e),
+                    }
+                }
+                if !ok {
+                    return Err(all_copies_failed(a, errs));
+                }
+                done += n;
+            }
+            if used_other {
+                self.meta.note_fallback();
+            }
+            return Ok(());
+        }
+        let ss = self.sb.sectorsize as usize;
+        let sums = self.data_csums(addr, buf.len() as u64)?;
+        let n = sums.len();
+        let mut bad: Vec<bool> = vec![true; n];
+        // Errors per sector (one per copy tried), as indexes into `seen`.
+        let mut seen: Vec<FsError> = Vec::new();
+        let mut errs: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let check = |sec: &[u8], i: usize| -> Result<()> {
+            if self.sb.csum_type.matches(sec, &sums[i]) {
+                Ok(())
+            } else {
+                Err(FsError::corrupt(format!(
+                    "btrfs: data checksum mismatch at logical {} ({})",
+                    addr + (i * ss) as u64,
+                    self.sb.csum_type.name()
+                )))
+            }
         };
-        let mut mirror = 0usize;
-        loop {
-            let res = self.meta.read_mirror(addr, mirror, buf).and_then(|copies| {
-                if let Some(sums) = &sums {
-                    for (i, s) in sums.iter().enumerate() {
-                        let sec = &buf[i * ss as usize..(i + 1) * ss as usize];
-                        if !self.sb.csum_type.matches(sec, s) {
-                            return Err(FsError::corrupt(format!(
-                                "btrfs: data checksum mismatch at logical {} ({})",
-                                addr + i as u64 * ss,
-                                self.sb.csum_type.name()
-                            )));
+        for mirror in 0..copies {
+            // Runs of sectors still bad.
+            let mut i = 0;
+            while i < n {
+                if !bad[i] {
+                    i += 1;
+                    continue;
+                }
+                let mut j = i;
+                while j < n && bad[j] {
+                    j += 1;
+                }
+                let a = addr + (i * ss) as u64;
+                let dst = &mut buf[i * ss..j * ss];
+                match self.meta.read_mirror(a, mirror, dst) {
+                    Ok(_) => {
+                        for k in i..j {
+                            match check(&buf[k * ss..(k + 1) * ss], k) {
+                                Ok(()) => bad[k] = false,
+                                Err(e) => {
+                                    seen.push(e);
+                                    errs[k].push(seen.len() - 1);
+                                }
+                            }
+                        }
+                    }
+                    Err(e @ FsError::Unsupported(_)) => return Err(e),
+                    Err(e) if j - i == 1 => {
+                        seen.push(e);
+                        errs[i].push(seen.len() - 1);
+                    }
+                    Err(_) => {
+                        // The run spans stripes on several devices (RAID0/10)
+                        // or a bad region: sector by sector on this copy.
+                        for k in i..j {
+                            let a = addr + (k * ss) as u64;
+                            let r = self
+                                .meta
+                                .read_mirror(a, mirror, &mut buf[k * ss..(k + 1) * ss])
+                                .and_then(|_| check(&buf[k * ss..(k + 1) * ss], k));
+                            match r {
+                                Ok(()) => bad[k] = false,
+                                Err(e) => {
+                                    seen.push(e);
+                                    errs[k].push(seen.len() - 1);
+                                }
+                            }
                         }
                     }
                 }
-                Ok(copies)
-            });
-            match res {
-                Ok(_) => return Ok(()),
-                Err(e) => {
-                    let copies = self
-                        .meta
-                        .chunks
-                        .lookup(addr, buf.len() as u64)
-                        .map(|c| c.stripes.len())
-                        .unwrap_or(1);
-                    mirror += 1;
-                    if mirror >= copies {
-                        return Err(e);
-                    }
+                i = j;
+            }
+            if !bad.contains(&true) {
+                if mirror > 0 {
+                    self.meta.note_fallback();
                 }
+                return Ok(());
             }
         }
+        let k = bad.iter().position(|&b| b).unwrap_or(0);
+        let mut owned: Vec<Option<FsError>> = seen.into_iter().map(Some).collect();
+        let picked: Vec<FsError> = errs[k].iter().filter_map(|&i| owned[i].take()).collect();
+        Err(all_copies_failed(addr + (k * ss) as u64, picked))
     }
 
     /// Uncompressed data at logical `addr` into `dst`.
@@ -764,8 +1194,137 @@ impl BtrfsFs {
     }
 }
 
+/// Explicit error for a chunk without a complete copy on the present devices.
+fn check_readable(sb: &Superblock, c: &chunk::Chunk, meta: &Meta) -> Result<()> {
+    if c.readable(|d| meta.devs.contains_key(&d)) {
+        return Ok(());
+    }
+    let mut list: Vec<String> = c
+        .stripes
+        .iter()
+        .filter(|s| !meta.devs.contains_key(&s.devid))
+        .map(|s| format!("devid {} (uuid {})", s.devid, sb::fmt_uuid(&s.dev_uuid)))
+        .collect();
+    list.dedup();
+    Err(FsError::NotFound(format!(
+        "btrfs: volume {} spans {} devices; {} missing, and chunk at {} ({}) has no complete copy without it: give every member device",
+        sb::fmt_uuid(&sb.fsid),
+        sb.num_devices,
+        list.join(", "),
+        c.logical,
+        chunk::profile_name(c.ty)
+    )))
+}
+
+/// Match the present devices against the chunk tree's device list and
+/// make sure every chunk keeps a complete copy on them.
+fn check_devices(
+    sb: &Superblock,
+    meta: &mut Meta,
+    dev_items: &BTreeMap<u64, [u8; 16]>,
+    sources: &[(u64, String)],
+    warnings: &mut Vec<String>,
+) -> Result<Vec<DeviceInfo>> {
+    let source_of = |id: u64| {
+        sources
+            .iter()
+            .find(|(d, _)| *d == id)
+            .map(|(_, s)| s.clone())
+    };
+    let present: Vec<u64> = meta.devs.keys().copied().collect();
+    for id in present {
+        let uuid = meta.devs[&id].uuid;
+        match dev_items.get(&id) {
+            Some(u) if *u != uuid => {
+                return Err(FsError::InvalidPath(format!(
+                    "btrfs: {} is devid {id} with uuid {}, but the volume records uuid {} for devid {id} (replaced device?)",
+                    source_of(id).unwrap_or_default(),
+                    sb::fmt_uuid(&uuid),
+                    sb::fmt_uuid(u)
+                )))
+            }
+            Some(_) => {}
+            None => {
+                warnings.push(format!(
+                    "{} (devid {id}) is not in the volume's device list: not used",
+                    source_of(id).unwrap_or_default()
+                ));
+                meta.devs.remove(&id);
+            }
+        }
+    }
+    if dev_items.len() as u64 != sb.num_devices {
+        warnings.push(format!(
+            "superblock counts {} devices, the chunk tree lists {}",
+            sb.num_devices,
+            dev_items.len()
+        ));
+    }
+    let missing: Vec<u64> = dev_items
+        .keys()
+        .copied()
+        .filter(|id| !meta.devs.contains_key(id))
+        .collect();
+    let mut parity = 0usize;
+    for c in meta.chunks.iter() {
+        for s in &c.stripes {
+            if let Some(m) = meta.devs.get(&s.devid) {
+                if m.uuid != s.dev_uuid {
+                    return Err(FsError::corrupt(format!(
+                        "btrfs: chunk at {} expects device uuid {} for devid {}, found {}",
+                        c.logical,
+                        sb::fmt_uuid(&s.dev_uuid),
+                        s.devid,
+                        sb::fmt_uuid(&m.uuid)
+                    )));
+                }
+            }
+        }
+        if c.profile == chunk::Profile::Parity {
+            parity += 1;
+        }
+        check_readable(sb, c, meta)?;
+    }
+    if parity > 0 {
+        warnings.push(format!(
+            "{parity} RAID5/RAID6 chunk(s): their content cannot be read (parity profiles are refused)"
+        ));
+    }
+    if !missing.is_empty() {
+        let ids: Vec<String> = missing.iter().map(|d| d.to_string()).collect();
+        warnings.push(format!(
+            "degraded: devid(s) {} missing; reading the remaining copies (no redundancy left where a copy was on the missing device)",
+            ids.join(", ")
+        ));
+    }
+    let mut out: Vec<DeviceInfo> = dev_items
+        .iter()
+        .map(|(&devid, u)| DeviceInfo {
+            devid,
+            uuid: sb::fmt_uuid(u),
+            source: meta
+                .devs
+                .contains_key(&devid)
+                .then(|| source_of(devid))
+                .flatten(),
+        })
+        .collect();
+    if out.is_empty() {
+        out = meta
+            .devs
+            .iter()
+            .map(|(&devid, m)| DeviceInfo {
+                devid,
+                uuid: sb::fmt_uuid(&m.uuid),
+                source: source_of(devid),
+            })
+            .collect();
+    }
+    Ok(out)
+}
+
 fn node_id(idx: usize, ino: u64) -> Result<NodeId> {
-    if ino > INO_MASK || idx > MAX_SUBVOLS {
+    if ino >= PLACEHOLDER || idx > MAX_SUBVOLS {
         return Err(FsError::Unsupported(format!(
             "btrfs: inode number {ino} does not fit FSBridge node ids"
         )));
@@ -856,7 +1415,7 @@ pub fn btrfs_capabilities() -> Capabilities {
         metadata: Support::Full,
         directory_listing: Support::Full,
         file_reading: Support::partial(
-            "single-device volumes with SINGLE/DUP profiles only; RAID0/10/5/6 and multi-device volumes refused",
+            "SINGLE, DUP, RAID1/1C3/1C4, RAID0, RAID10 (multi-device: every member given, or degraded while a complete copy remains); RAID5/6 refused",
         ),
         random_access: Support::Full,
         symlinks: Support::Full,
@@ -879,12 +1438,13 @@ pub fn btrfs_capabilities() -> Capabilities {
         max_file_size: Some(i64::MAX as u64),
         names: NameRules::posix(),
         notes: vec![
-            "superblock, tree block and file data checksums verified (crc32c, xxhash64, sha256, blake2b); DUP copies used as fallback".into(),
+            "superblock, tree block and file data checksums verified (crc32c, xxhash64, sha256, blake2b); DUP/RAID1/RAID10 copies used as fallback (sector by sector for file data)".into(),
+            "multi-device volumes: members matched by fsid/devid/device uuid; stale members (older generation) left out; a missing member is accepted only if every chunk keeps a complete copy (reported as degraded)".into(),
             "file data of inodes without NODATASUM must have checksums: a sector missing from the checksum tree is refused as corrupt (as the kernel does); NODATASUM files are read unverified".into(),
             "tree blocks must carry the generation and owner their parent records (stale or misdirected writes refused, other DUP copy tried)".into(),
             "superblock mirrors used only when the primary has the btrfs magic but is damaged, and only with the same fsid and generation".into(),
             "zlib, LZO and zstd compressed extents decompressed (inline and regular)".into(),
-            "the default subvolume is the root; nested subvolumes and snapshots appear as directories (subvolume ids selectable via options)".into(),
+            "the default subvolume is the root; nested subvolumes and snapshots appear as directories; another subvolume or snapshot can be chosen by id or path".into(),
             "the tree log is never replayed (read-only)".into(),
             "extent-tree-v2, raid-stripe-tree, zoned and metadump images refused".into(),
         ],
@@ -896,6 +1456,18 @@ impl FilesystemReader for BtrfsFs {
         let sb = &self.sb;
         let mut features = sb.features();
         features.push(format!("subvolumes_{}", self.subvols.len()));
+        features.push(format!("devices_{}", self.devices.len()));
+        let mut profiles: Vec<&str> = self
+            .meta
+            .chunks
+            .iter()
+            .map(|c| chunk::profile_name(c.ty))
+            .collect();
+        profiles.sort_unstable();
+        profiles.dedup();
+        for p in profiles {
+            features.push(format!("profile_{}", p.to_ascii_lowercase()));
+        }
         VolumeInfo {
             filesystem: "btrfs".into(),
             label: (!sb.label.is_empty()).then(|| sb.label.clone()),
@@ -906,7 +1478,16 @@ impl FilesystemReader for BtrfsFs {
             total_inodes: None,
             free_inodes: None,
             features,
-            warnings: self.warnings.clone(),
+            warnings: {
+                let mut w = self.warnings.clone();
+                let f = self.meta.fallbacks();
+                if f > 0 {
+                    w.push(format!(
+                        "{f} read(s) used another copy after a checksum, I/O or missing-device failure on the first (consider `btrfs scrub`)"
+                    ));
+                }
+                w
+            },
         }
     }
 
@@ -948,13 +1529,16 @@ impl FilesystemReader for BtrfsFs {
         }
         let (idx, sv, ino) = self.split(node)?;
         let mut out = Vec::new();
+        if ino & PLACEHOLDER != 0 {
+            return Ok(out);
+        }
         for (_, d) in self.meta.range(
             sv.root,
             Key::new(ino, DIR_INDEX, 0),
             Key::new(ino, DIR_INDEX, u64::MAX),
         )? {
             for di in parse_dir_items(&d)? {
-                if let Some(e) = self.to_entry(idx, di)? {
+                if let Some(e) = self.to_entry(idx, ino, di)? {
                     out.push(e);
                 }
             }
@@ -968,11 +1552,14 @@ impl FilesystemReader for BtrfsFs {
             return Err(FsError::NotADirectory(format!("btrfs: node {dir:#x}")));
         }
         let (idx, sv, ino) = self.split(dir)?;
+        if ino & PLACEHOLDER != 0 {
+            return Ok(None);
+        }
         let k = Key::new(ino, DIR_ITEM, name_hash(name.as_bytes()));
         for (_, d) in self.meta.range(sv.root, k, k)? {
             for di in parse_dir_items(&d)? {
                 if di.name == name.as_bytes() {
-                    return self.to_entry(idx, di);
+                    return self.to_entry(idx, ino, di);
                 }
             }
         }
@@ -1005,6 +1592,9 @@ impl FilesystemReader for BtrfsFs {
     fn xattrs(&self, node: NodeId) -> Result<Vec<Xattr>> {
         let (_, sv, ino) = self.split(node)?;
         let mut out = Vec::new();
+        if ino & PLACEHOLDER != 0 {
+            return Ok(out);
+        }
         for (_, d) in self.meta.range(
             sv.root,
             Key::new(ino, XATTR_ITEM, 0),
@@ -1072,7 +1662,7 @@ mod tests {
             let n = u32::from(data[0x100A0]) % 200;
             data[0x100A0..0x100A4].copy_from_slice(&n.to_le_bytes());
             let dev: DeviceRef = Arc::new(MemDevice::new(data));
-            let opts = BtrfsOptions { verify_checksums: false, verify_data_checksums: false, subvolume: None, cache_pages: 16 };
+            let opts = BtrfsOptions { verify_checksums: false, verify_data_checksums: false, subvolume: None, subvolume_path: None, cache_pages: 16 };
             if let Ok(fs) = BtrfsFs::open_with(dev, opts) {
                 let _ = fs.info();
                 if let Ok(entries) = fs.read_dir(fs.root()) {

@@ -5,8 +5,9 @@ use crate::csum::CsumType;
 use crate::raw::{u32_at, u64_at, u8_at};
 use fsbridge_block::DeviceRef;
 use fsbridge_core::{FsError, Result};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const HEADER_SIZE: usize = 101;
@@ -216,20 +217,30 @@ impl Expect {
     }
 }
 
+/// A member device of the volume.
+#[derive(Clone)]
+pub struct Member {
+    pub dev: DeviceRef,
+    /// Device uuid from its superblock (`dev_item.uuid`).
+    pub uuid: [u8; 16],
+}
+
 /// Metadata access: chunk mapping + verified, cached tree blocks.
 pub struct Meta {
-    pub dev: DeviceRef,
+    /// Present member devices by devid.
+    pub devs: BTreeMap<u64, Member>,
     pub chunks: ChunkMap,
     pub nodesize: u32,
     pub csum: CsumType,
     pub fsid: [u8; 16],
     pub verify: bool,
     cache: Mutex<Lru<u64, Arc<Node>>>,
+    fallbacks: AtomicU64,
 }
 
 impl Meta {
     pub fn new(
-        dev: DeviceRef,
+        devs: BTreeMap<u64, Member>,
         chunks: ChunkMap,
         nodesize: u32,
         csum: CsumType,
@@ -238,65 +249,85 @@ impl Meta {
         cache_nodes: usize,
     ) -> Self {
         Self {
-            dev,
+            devs,
             chunks,
             nodesize,
             csum,
             fsid,
             verify,
             cache: Mutex::new(Lru::new(cache_nodes)),
+            fallbacks: AtomicU64::new(0),
         }
     }
 
+    /// Count a read served by another copy than the first.
+    pub fn note_fallback(&self) {
+        self.fallbacks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn fallbacks(&self) -> u64 {
+        self.fallbacks.load(Ordering::Relaxed)
+    }
+
+    /// Number of copies of the chunk holding `[logical, logical+len)`.
+    pub fn copies(&self, logical: u64, len: u64) -> Result<usize> {
+        Ok(self.chunks.lookup(logical, len)?.copies())
+    }
+
     /// Read `buf.len()` bytes at `logical` from copy `mirror` (the range must
-    /// lie in one chunk). Returns the number of copies available.
+    /// lie in one chunk). Returns the number of copies available. A copy on
+    /// a missing device is an error (`NotFound`): callers try the next one.
     pub fn read_mirror(&self, logical: u64, mirror: usize, buf: &mut [u8]) -> Result<usize> {
         let c = self.chunks.lookup(logical, buf.len() as u64)?;
-        let phys = c
-            .stripes
-            .get(mirror)
-            .ok_or_else(|| FsError::corrupt("btrfs: no such mirror"))?
-            .checked_add(logical - c.logical)
-            .ok_or_else(|| FsError::corrupt("btrfs: physical address overflow"))?;
-        self.dev.read_at(phys, buf)?;
-        Ok(c.stripes.len())
+        let mut done = 0usize;
+        for seg in c.map(logical, buf.len() as u64, mirror)? {
+            let s = &c.stripes[seg.stripe];
+            let m = self.devs.get(&s.devid).ok_or_else(|| {
+                FsError::NotFound(format!(
+                    "btrfs: copy {} of logical {} is on device {} ({}), which is missing",
+                    mirror + 1,
+                    logical + done as u64,
+                    s.devid,
+                    crate::sb::fmt_uuid(&s.dev_uuid)
+                ))
+            })?;
+            let n = seg.len as usize;
+            m.dev.read_at(seg.physical, &mut buf[done..done + n])?;
+            done += n;
+        }
+        Ok(c.copies())
     }
 
     fn load_node(&self, logical: u64, expect: Expect) -> Result<Node> {
         let ns = self.nodesize as usize;
-        let mut last_err;
-        let mut mirror = 0;
-        loop {
+        // Mapping errors are final; device errors, a missing device or a
+        // bad block try the next copy.
+        let copies = self.copies(logical, ns as u64)?;
+        let mut errs = Vec::new();
+        for mirror in 0..copies {
             let mut buf = vec![0u8; ns];
-            let copies = match self.read_mirror(logical, mirror, &mut buf) {
-                Ok(n) => n,
+            match self.read_mirror(logical, mirror, &mut buf) {
+                Ok(_) => {}
+                Err(e @ FsError::Unsupported(_)) => return Err(e),
                 Err(e) => {
-                    // Mapping errors are final; device errors try the next copy.
-                    let copies = self
-                        .chunks
-                        .lookup(logical, ns as u64)
-                        .map(|c| c.stripes.len())?;
-                    last_err = Some(e);
-                    mirror += 1;
-                    if mirror >= copies {
-                        break;
-                    }
+                    errs.push(e);
                     continue;
                 }
-            };
+            }
             match self
                 .check_block(logical, buf)
                 .and_then(|n| expect.check(logical, &n).map(|()| n))
             {
-                Ok(n) => return Ok(n),
-                Err(e) => last_err = Some(e),
-            }
-            mirror += 1;
-            if mirror >= copies {
-                break;
+                Ok(n) => {
+                    if mirror > 0 {
+                        self.note_fallback();
+                    }
+                    return Ok(n);
+                }
+                Err(e) => errs.push(e),
             }
         }
-        Err(last_err.unwrap_or_else(|| FsError::corrupt("btrfs: unreadable tree block")))
+        Err(crate::all_copies_failed(logical, errs))
     }
 
     fn check_block(&self, logical: u64, buf: Vec<u8>) -> Result<Node> {

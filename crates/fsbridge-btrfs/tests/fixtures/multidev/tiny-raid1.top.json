@@ -1,0 +1,203 @@
+{
+  "entries": {
+    "seq.txt": {
+      "kind": "file",
+      "size": 348894,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1700000000,
+        0
+      ],
+      "blake3": "a3a9ce7bcdc93b4afc831127cc0368386ad1c3be9eda57b64b8182863aa47051",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "snap": {
+      "kind": "dir",
+      "size": 0,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1797619529,
+        961448219
+      ],
+      "blake3": null,
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "snap/link": {
+      "kind": "symlink",
+      "size": 10,
+      "mode": 511,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1797619529,
+        961448219
+      ],
+      "blake3": null,
+      "link_target": "../seq.txt",
+      "xattrs": {},
+      "link_group": null
+    },
+    "snap/seq2.txt": {
+      "kind": "file",
+      "size": 14007,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1797619529,
+        960448205
+      ],
+      "blake3": "92c015bfff1b336338ded2bb2014893840050a9157ead13ab818c9e08f386a91",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "sv": {
+      "kind": "dir",
+      "size": 0,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1797619529,
+        962448233
+      ],
+      "blake3": null,
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "sv/after.txt": {
+      "kind": "file",
+      "size": 6,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1700000000,
+        0
+      ],
+      "blake3": "6a789ba0cce490491ada31c4febc0a33706d42725216fa47bc62d8a0199f76e2",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "sv/link": {
+      "kind": "symlink",
+      "size": 10,
+      "mode": 511,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1797619529,
+        961448219
+      ],
+      "blake3": null,
+      "link_target": "../seq.txt",
+      "xattrs": {},
+      "link_group": null
+    },
+    "sv/seq2.txt": {
+      "kind": "file",
+      "size": 14007,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1700000000,
+        0
+      ],
+      "blake3": "92c015bfff1b336338ded2bb2014893840050a9157ead13ab818c9e08f386a91",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "text": {
+      "kind": "dir",
+      "size": 0,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1797619529,
+        953448107
+      ],
+      "blake3": null,
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "text/fifo": {
+      "kind": "special",
+      "size": 0,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1797619529,
+        953448107
+      ],
+      "blake3": null,
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    },
+    "text/hardlink.txt": {
+      "kind": "file",
+      "size": 19,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1797619529,
+        951448079
+      ],
+      "blake3": "580fe3d3f633e0ccdca62034c751de577e8316198f4f698211f8548b0289a236",
+      "link_target": null,
+      "xattrs": {
+        "user.tag": "72616964"
+      },
+      "link_group": "text/hardlink.txt"
+    },
+    "text/hello.txt": {
+      "kind": "file",
+      "size": 19,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1797619529,
+        951448079
+      ],
+      "blake3": "580fe3d3f633e0ccdca62034c751de577e8316198f4f698211f8548b0289a236",
+      "link_target": null,
+      "xattrs": {
+        "user.tag": "72616964"
+      },
+      "link_group": "text/hardlink.txt"
+    },
+    "text/inline.txt": {
+      "kind": "file",
+      "size": 17,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "mtime": [
+        1600000000,
+        0
+      ],
+      "blake3": "304be1accc67d5106bb95c21d4e81e1edab286f20f742ecf1620fc5b2adc52df",
+      "link_target": null,
+      "xattrs": {},
+      "link_group": null
+    }
+  }
+}

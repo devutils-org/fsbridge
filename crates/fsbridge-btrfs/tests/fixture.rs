@@ -156,14 +156,20 @@ fn sparse_ranges_and_random_access() {
 }
 
 #[test]
-fn refuses_multi_device_and_unknown_features() {
+fn refuses_inconsistent_geometry_and_unknown_features() {
+    // The superblock counts 2 devices, the chunk tree lists one (the one
+    // given): every chunk is readable, the mismatch is reported (as the
+    // kernel does).
     let mut d = fixture();
     patch_sb(&mut d, |s| {
         s[0x88..0x90].copy_from_slice(&2u64.to_le_bytes())
     });
-    assert!(
-        matches!(open_dev(d, Default::default()), Err(FsError::Unsupported(m)) if m.contains("devices"))
-    );
+    let fs = open_dev(d, Default::default()).unwrap();
+    assert!(fs
+        .info()
+        .warnings
+        .iter()
+        .any(|w| w.contains("superblock counts 2 devices")));
 
     let mut d = fixture();
     patch_sb(&mut d, |s| {
@@ -182,16 +188,20 @@ fn refuses_multi_device_and_unknown_features() {
         matches!(open_dev(d, Default::default()), Err(FsError::Unsupported(m)) if m.contains("metadump"))
     );
 
-    // RAID0 profile on the system chunk.
-    let mut d = fixture();
-    patch_sb(&mut d, |s| {
-        let t = 0x32B + 17 + 24;
-        let v = u64::from_le_bytes(s[t..t + 8].try_into().unwrap()) | (1 << 3);
-        s[t..t + 8].copy_from_slice(&v.to_le_bytes());
-    });
-    assert!(
-        matches!(open_dev(d, Default::default()), Err(FsError::Unsupported(m)) if m.contains("RAID0"))
-    );
+    // Profile / stripe count mismatch on the system chunk (RAID1C3 with
+    // one stripe), and two profile bits at once.
+    for bits in [1u64 << 9, (1 << 4) | (1 << 3)] {
+        let mut d = fixture();
+        patch_sb(&mut d, |s| {
+            let t = 0x32B + 17 + 24;
+            let v = u64::from_le_bytes(s[t..t + 8].try_into().unwrap()) | bits;
+            s[t..t + 8].copy_from_slice(&v.to_le_bytes());
+        });
+        assert!(
+            matches!(open_dev(d, Default::default()), Err(FsError::Corrupt(m)) if m.contains("chunk at")),
+            "{bits:#x}"
+        );
+    }
 
     // Unknown checksum type.
     let mut d = fixture();
@@ -661,6 +671,7 @@ proptest! {
             verify_checksums: verify,
             verify_data_checksums: verify,
             subvolume: None,
+            subvolume_path: None,
             cache_pages: 64,
         };
         if let Ok(fs) = open_dev(d, opts) {
