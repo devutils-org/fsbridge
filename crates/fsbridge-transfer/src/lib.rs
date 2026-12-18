@@ -17,7 +17,11 @@
 //!   [`TransferOptions::spill_threshold`] bytes each and then spill to an
 //!   anonymous temporary file; what remains in memory is about 18 bytes
 //!   per entry plus the execution work lists (16 bytes per regular file,
-//!   4 bytes per directory / link), see `plan.rs` for the full bound;
+//!   4 bytes per directory / link), see `plan.rs` for the full bound. Not
+//!   bounded by this crate: the source reader's own node table, the
+//!   collision keys of the widest directory on the current walk path, the
+//!   resume state (completed destinations, compact) and the `blocking`
+//!   reasons of a refused plan;
 //! * every failure is attributed to a path in the report.
 
 #![forbid(unsafe_code)]

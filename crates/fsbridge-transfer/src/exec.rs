@@ -881,9 +881,9 @@ fn run_file_with(ctx: &Ctx, e: &PlanEntry, mut o: EntryOutcome) -> EntryOutcome 
     // Resume: already completed by a previous run?
     if let Some((size, hash)) = ctx.resume.done.get(&key) {
         if let Ok(Some(d)) = ctx.writer.exists(&e.dest) {
-            if d.size == *size && *size == e.md.size {
+            if d.size == size && size == e.md.size {
                 o.status = OutcomeStatus::AlreadyDone;
-                o.hash = hash.clone();
+                o.hash = hash;
                 ctx.progress
                     .bytes_done
                     .fetch_add(e.md.size, Ordering::Relaxed);
@@ -1112,7 +1112,7 @@ pub fn verify_transfer(
             srcmap.insert(key.clone(), src_hex.clone());
         }
     }
-    let mut keys: Vec<_> = state.done.keys().cloned().collect();
+    let mut keys: Vec<_> = state.done.keys().collect();
     keys.sort();
     for dest in keys {
         let dest_bytes = fsbridge_metadata::sidecar::unhex(&dest).unwrap_or_default();
@@ -1120,7 +1120,9 @@ pub fn verify_transfer(
         if progress.is_cancelled() {
             break;
         }
-        let (size, jhash) = state.done[&dest].clone();
+        let Some((size, jhash)) = state.done.get(&dest) else {
+            continue;
+        };
         let src = srcmap
             .get(&dest)
             .and_then(|h| fsbridge_metadata::sidecar::unhex(h))

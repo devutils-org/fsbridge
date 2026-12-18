@@ -345,9 +345,8 @@ fn run_transfer(
     out: &Out,
     verbose: bool,
 ) -> R {
-    let done: HashSet<String> = resume.done.keys().cloned().collect();
     out.log("info", format!("planning {source} -> {destination}"));
-    let plan = build_plan(reader, src_path, writer, dest_root, opts, &done)?;
+    let plan = build_plan(reader, src_path, writer, dest_root, opts, &resume.done)?;
     if opts.dry_run && !out.json {
         for e in plan.entries() {
             let e = e?;

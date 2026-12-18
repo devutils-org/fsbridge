@@ -18,6 +18,7 @@
 //! directory nodes (cycle detection), the first link of every multiply
 //! linked inode (hard links), and the blocking reasons.
 
+use crate::journal::DoneLookup;
 use crate::store::{bad, put_bytes, put_ivar, put_uvar, Dec, RecordLog};
 use crate::{OnCollision, TransferOptions};
 use fsbridge_core::{
@@ -643,7 +644,7 @@ pub fn build_plan(
     writer: &dyn FilesystemWriter,
     dest_root: &VPath,
     opts: &TransferOptions,
-    resume_done: &HashSet<String>,
+    resume_done: &dyn DoneLookup,
 ) -> Result<Plan, FsError> {
     let src_caps = reader.capabilities();
     let dst_caps = writer.capabilities();
@@ -680,7 +681,7 @@ pub fn build_plan(
     let mut stack: Vec<(Option<FsName>, NodeId, usize)> = vec![(None, root_node, 0)];
 
     let mut push = |b: &mut Builder, e: &PlanEntry| -> Result<usize, FsError> {
-        if !resume_done.is_empty() && resume_done.contains(&crate::journal::key(&e.dest)) {
+        if resume_done.contains_path(&e.dest) {
             resumed = resumed.saturating_add(e.md.size);
         }
         b.push(e)
@@ -900,9 +901,9 @@ pub fn build_plan(
             if let Some(existing) = writer.exists(&entry_dest)? {
                 let ok = match md.file_type {
                     FileType::Directory => existing.is_dir(),
-                    _ => resume_done.contains(&crate::journal::key(&entry_dest)),
+                    _ => resume_done.contains_path(&entry_dest),
                 };
-                if !ok && !resume_done.contains(&crate::journal::key(&entry_dest)) {
+                if !ok && !resume_done.contains_path(&entry_dest) {
                     let msg = format!("{entry_dest} already exists at destination");
                     match opts.on_collision {
                         OnCollision::Fail => blocking.push(format!("{src}: {msg}")),
