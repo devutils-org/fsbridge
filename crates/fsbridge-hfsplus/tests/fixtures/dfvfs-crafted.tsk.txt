@@ -1,0 +1,60 @@
+FILE SYSTEM INFORMATION
+--------------------------------------------
+File System Type: HFS+
+File System Version: HFS+
+
+Volume Name: hfsplus_test
+Volume Identifier: c7ad25cb22ff8791
+
+Last Mounted By: Mac OS X
+Volume Unmounted Properly
+Mount Count: 10
+
+Creation Date: 	2022-01-14 08:19:41 (UTC)
+Last Written Date: 	2022-01-14 07:19:46 (UTC)
+Last Backup Date: 	0000-00-00 00:00:00 (UTC)
+Last Checked Date: 	2022-01-14 07:19:41 (UTC)
+
+METADATA INFORMATION
+--------------------------------------------
+Range: 2 - 31
+Bootable Folder ID: 0
+Startup App ID: 0
+Startup Open Folder ID: 0
+Mac OS 8/9 Blessed System Folder ID: 0
+Mac OS X Blessed System Folder ID: 0
+Number of files: 12
+Number of folders: 4
+
+CONTENT INFORMATION
+--------------------------------------------
+Block Range: 0 - 1013
+Allocation Block Size: 4096
+Number of Free Blocks: 960
+=== fls
+r/r 3:	$ExtentsFile
+r/r 4:	$CatalogFile
+r/r 5:	$BadBlockFile
+r/r 6:	$AllocationFile
+r/r 8:	$AttributesFile
+d/- 1:	..
+r/r 30:	.fseventsd
+d/d 17:	.HFS+ Private Directory Data^
+d/d 2:	.HFS+ Private Directory Data^/..
+d/d 23:	.HFS+ Private Directory Data^/dir_23
+d/d 17:	.HFS+ Private Directory Data^/dir_23/..
+r/r 26:	.HFS+ Private Directory Data^/dir_23/00000000171494cb
+r/r 27:	.HFS+ Private Directory Data^/dir_23/00000000171494cc
+r/r 24:	.HFS+ Private Directory Data^/dir_23/fseventsd-uuid
+d/d 18:	a_directory
+d/d 2:	a_directory/..
+r/r 19:	a_directory/a_file
+r/r 25:	a_directory/a_resourcefork
+r/r 21:	a_directory/another_file
+r/r 31:	a_directory/fsevents_link
+r/r 29:	a_directory/hardlink2
+l/l 22:	a_link
+r/r 20:	passwords.txt
+d/d 16:	^^^^HFS+ Private Data
+d/d 2:	^^^^HFS+ Private Data/..
+r/r 28:	^^^^HFS+ Private Data/iNode777

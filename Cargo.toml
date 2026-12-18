@@ -19,6 +19,7 @@ fsbridge-fat = { path = "crates/fsbridge-fat" }
 fsbridge-ntfs = { path = "crates/fsbridge-ntfs" }
 fsbridge-apfs = { path = "crates/fsbridge-apfs" }
 fsbridge-xfs = { path = "crates/fsbridge-xfs" }
+fsbridge-hfsplus = { path = "crates/fsbridge-hfsplus" }
 fsbridge-mount = { path = "crates/fsbridge-mount" }
 fsbridge-native = { path = "crates/fsbridge-native" }
 fsbridge-metadata = { path = "crates/fsbridge-metadata" }

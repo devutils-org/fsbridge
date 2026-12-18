@@ -1,0 +1,12 @@
+** jnl.img (NO WRITE)
+   Executing fsck_hfs (version 540.1-Linux).
+** Checking Journaled HFS Plus volume.
+   The volume name is Journaled
+** Checking extents overflow file.
+** Checking catalog file.
+** Checking multi-linked files.
+** Checking catalog hierarchy.
+** Checking extended attributes file.
+** Checking volume bitmap.
+** Checking volume information.
+** The volume Journaled appears to be OK.
