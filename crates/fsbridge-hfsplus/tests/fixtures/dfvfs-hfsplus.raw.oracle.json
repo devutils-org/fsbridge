@@ -1,0 +1,174 @@
+{
+  "entries": {
+    ".fseventsd": {
+      "kind": "dir",
+      "size": 0,
+      "mode": 448,
+      "uid": 501,
+      "gid": 20,
+      "mtime": [
+        1642144786,
+        0
+      ],
+      "blake3": null,
+      "link_target": null,
+      "xattrs": {
+        "user.hfsfuse.record.date_created": "323032322d30312d31345430373a31393a34322b30303030"
+      },
+      "link_group": null
+    },
+    ".fseventsd/00000000171494cb": {
+      "kind": "file",
+      "size": 161,
+      "mode": 384,
+      "uid": 501,
+      "gid": 20,
+      "mtime": [
+        1642144786,
+        0
+      ],
+      "blake3": "f1a58b6ede6d924abf9de6d82dce4eddf56375cb87de0f2a4783a95d5df7dd1d",
+      "link_target": null,
+      "xattrs": {
+        "user.hfsfuse.record.date_created": "323032322d30312d31345430373a31393a34362b30303030"
+      },
+      "link_group": null
+    },
+    ".fseventsd/00000000171494cc": {
+      "kind": "file",
+      "size": 72,
+      "mode": 384,
+      "uid": 501,
+      "gid": 20,
+      "mtime": [
+        1642144786,
+        0
+      ],
+      "blake3": "f7ffda6cc933d7a3256c98cabfa3f5ae3b39d11e60e024fef3c4a978963ab6ae",
+      "link_target": null,
+      "xattrs": {
+        "user.hfsfuse.record.date_created": "323032322d30312d31345430373a31393a34362b30303030"
+      },
+      "link_group": null
+    },
+    ".fseventsd/fseventsd-uuid": {
+      "kind": "file",
+      "size": 36,
+      "mode": 384,
+      "uid": 501,
+      "gid": 20,
+      "mtime": [
+        1642144786,
+        0
+      ],
+      "blake3": "dc947157829ca9f52aed340fba718201749dc6902627fdb4f2ea115853ddb4e8",
+      "link_target": null,
+      "xattrs": {
+        "user.hfsfuse.record.date_created": "323032322d30312d31345430373a31393a34322b30303030"
+      },
+      "link_group": null
+    },
+    "a_directory": {
+      "kind": "dir",
+      "size": 0,
+      "mode": 493,
+      "uid": 501,
+      "gid": 20,
+      "mtime": [
+        1642144782,
+        0
+      ],
+      "blake3": null,
+      "link_target": null,
+      "xattrs": {
+        "user.hfsfuse.record.date_created": "323032322d30312d31345430373a31393a34322b30303030"
+      },
+      "link_group": null
+    },
+    "a_directory/a_file": {
+      "kind": "file",
+      "size": 53,
+      "mode": 420,
+      "uid": 501,
+      "gid": 20,
+      "mtime": [
+        1642144782,
+        0
+      ],
+      "blake3": "f790c8b31982fddceeeb77fb449c4ad03d1aaedab37cc19d330a7787577ecc6a",
+      "link_target": null,
+      "xattrs": {
+        "user.hfsfuse.record.date_created": "323032322d30312d31345430373a31393a34322b30303030",
+        "user.myxattr": "4d7920657874656e64656420617474726962757465"
+      },
+      "link_group": null
+    },
+    "a_directory/a_resourcefork": {
+      "kind": "file",
+      "size": 0,
+      "mode": 420,
+      "uid": 501,
+      "gid": 20,
+      "mtime": [
+        1642144782,
+        0
+      ],
+      "blake3": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+      "link_target": null,
+      "xattrs": {
+        "user.com.apple.ResourceFork": "4d79207265736f7572636520666f726b0a",
+        "user.hfsfuse.record.date_created": "323032322d30312d31345430373a31393a34322b30303030"
+      },
+      "link_group": null
+    },
+    "a_directory/another_file": {
+      "kind": "file",
+      "size": 22,
+      "mode": 420,
+      "uid": 501,
+      "gid": 20,
+      "mtime": [
+        1642144782,
+        0
+      ],
+      "blake3": "e582c38b1e6b2085d8b14660744fda26330e48fd85ff77fa26c56be1b841209a",
+      "link_target": null,
+      "xattrs": {
+        "user.hfsfuse.record.date_created": "323032322d30312d31345430373a31393a34322b30303030"
+      },
+      "link_group": null
+    },
+    "a_link": {
+      "kind": "symlink",
+      "size": 24,
+      "mode": 493,
+      "uid": 501,
+      "gid": 20,
+      "mtime": [
+        1642144782,
+        0
+      ],
+      "blake3": null,
+      "link_target": "a_directory/another_file",
+      "xattrs": {},
+      "link_group": null
+    },
+    "passwords.txt": {
+      "kind": "file",
+      "size": 116,
+      "mode": 420,
+      "uid": 501,
+      "gid": 20,
+      "mtime": [
+        1642144782,
+        0
+      ],
+      "blake3": "0e70d275cd0cf484cf4a3fb6aec7c1e333dc8d2b9ff221612efe852b9096eb80",
+      "link_target": null,
+      "xattrs": {
+        "user.hfsfuse.record.date_created": "323032322d30312d31345430373a31393a34322b30303030"
+      },
+      "link_group": null
+    }
+  }
+}

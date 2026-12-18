@@ -1,0 +1,50 @@
+FILE SYSTEM INFORMATION
+--------------------------------------------
+File System Type: HFS+
+File System Version: HFS+
+
+Volume Name: hfsplus_test
+Volume Identifier: bb3e730f40a979ed
+
+Last Mounted By: Mac OS X
+Volume Unmounted Properly
+Mount Count: 4
+
+Creation Date: 	2021-08-21 11:02:55 (UTC)
+Last Written Date: 	2021-08-21 09:02:58 (UTC)
+Last Backup Date: 	0000-00-00 00:00:00 (UTC)
+Last Checked Date: 	2021-08-21 09:02:55 (UTC)
+
+METADATA INFORMATION
+--------------------------------------------
+Range: 2 - 23
+Bootable Folder ID: 0
+Startup App ID: 0
+Startup Open Folder ID: 0
+Mac OS 8/9 Blessed System Folder ID: 0
+Mac OS X Blessed System Folder ID: 0
+Number of files: 4
+Number of folders: 3
+
+CONTENT INFORMATION
+--------------------------------------------
+Block Range: 0 - 1013
+Allocation Block Size: 4096
+Number of Free Blocks: 735
+=== fls
+r/r 3:	$ExtentsFile
+r/r 4:	$CatalogFile
+r/r 5:	$BadBlockFile
+r/r 6:	$AllocationFile
+r/r 8:	$AttributesFile
+d/- 1:	..
+d/d 17:	.Trashes
+d/d 2:	.Trashes/..
+d/d 19:	a_directory
+d/d 2:	a_directory/..
+r/r 20:	a_directory/a_file
+r/r 22:	a_directory/another_file
+l/l 23:	a_link
+r/r 21:	passwords.txt
+d/d 16:	^^^^HFS+ Private Data
+d/d 2:	^^^^HFS+ Private Data/..

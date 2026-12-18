@@ -531,6 +531,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsbridge-hfsplus"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "fsbridge-block",
+ "fsbridge-core",
+ "fsbridge-testkit",
+ "proptest",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "fsbridge-integrity"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,23 @@
+** /tmp/fsck.img (NO WRITE)
+   Executing fsck_hfs (version 540.1-Linux).
+** Checking non-journaled HFS Plus Volume.
+   The volume name is hfsplus_test
+** Checking extents overflow file.
+** Checking catalog file.
+   File has incorrect number of links (id = 30)
+   (It should be 1 instead of 23)
+   Incorrect number of file hard links
+   Bad hard link creation date
+   (It should be 3724989581 instead of 3724989582)
+   File has incorrect number of links (id = 31)
+   (It should be 1 instead of 23)
+   Bad hard link creation date
+   (It should be 3724989581 instead of 3724989582)
+** Checking multi-linked files.
+** Checking catalog hierarchy.
+** Checking extended attributes file.
+** Checking multi-linked directories.
+   Incorrect number of directory hard links
+** Checking volume bitmap.
+** Checking volume information.
+** The volume hfsplus_test was found corrupt and needs to be repaired.

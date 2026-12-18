@@ -1,0 +1,44 @@
+FILE SYSTEM INFORMATION
+--------------------------------------------
+File System Type: HFS+
+File System Version: HFS+
+
+Volume Name: Journaled
+Volume Identifier: 0a8406760b5730a8
+
+Last Mounted By: Mac OS X
+Volume Unmounted Properly
+Mount Count: 0
+
+Creation Date: 	2026-12-17 14:08:19 (UTC)
+Last Written Date: 	2026-12-18 09:56:19 (UTC)
+Last Backup Date: 	0000-00-00 00:00:00 (UTC)
+Last Checked Date: 	2026-12-18 09:56:19 (UTC)
+
+Journal Info Block: 2
+
+METADATA INFORMATION
+--------------------------------------------
+Range: 2 - 17
+Bootable Folder ID: 0
+Startup App ID: 0
+Startup Open Folder ID: 0
+Mac OS 8/9 Blessed System Folder ID: 0
+Mac OS X Blessed System Folder ID: 0
+Number of files: 2
+Number of folders: 0
+
+CONTENT INFORMATION
+--------------------------------------------
+Block Range: 0 - 8191
+Allocation Block Size: 4096
+Number of Free Blocks: 7868
+=== fls
+r/r 3:	$ExtentsFile
+r/r 4:	$CatalogFile
+r/r 5:	$BadBlockFile
+r/r 6:	$AllocationFile
+r/r 8:	$AttributesFile
+d/- 1:	..
+r/r 16:	.journal
+r/r 17:	.journal_info_block

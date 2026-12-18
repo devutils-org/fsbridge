@@ -1,0 +1,15 @@
+** hfsx.img (NO WRITE)
+   Executing fsck_hfs (version 540.1-Linux).
+** Checking Journaled HFS Plus volume.
+** Detected a case-sensitive volume.
+   The volume name is CaseSensitive
+** Checking extents overflow file.
+** Checking catalog file.
+** Checking multi-linked files.
+** Checking catalog hierarchy.
+   HasFolderCount flag needs to be set (id = 2)
+   (It should be 0x10 instead of 0)
+** Checking extended attributes file.
+** Checking volume bitmap.
+** Checking volume information.
+** The volume CaseSensitive was found corrupt and needs to be repaired.
